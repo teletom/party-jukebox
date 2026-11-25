@@ -6,6 +6,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 *.log
+.jukebox.pid
 data/
 music_test/
 static/covers/*

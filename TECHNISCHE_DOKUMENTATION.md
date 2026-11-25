@@ -558,7 +558,19 @@ flowchart LR
 
 ## 13. Deployment, Betrieb & bekannte Randbedingungen
 
-### 1. Lokaler Start (Entwicklung / Bare-Metal)
+### 1. Lokaler Start & Terminal-Steuerung (Bare-Metal)
+
+Über das mitgelieferte Steuerungs-Skript [`jukebox`](jukebox) (auch global nutzbar via `~/.local/bin/jukebox`):
+
+```bash
+jukebox start      # Server im Hintergrund starten (inkl. Healthcheck)
+jukebox stop       # Laufenden Server sauber stoppen
+jukebox restart    # Neustart
+jukebox status     # Status, PID, Laufzeit, Musik- & Client-Übersicht
+jukebox logs -f    # Live-Logdatei (jukebox.log) verfolgen
+```
+
+Alternativ direkter Vordergrund-Start:
 
 ```bash
 ./.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1

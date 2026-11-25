@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "$0")"
+APP_DIR="$(dirname "$SCRIPT_PATH")"
+VENV_PY="$APP_DIR/.venv/bin/python"
+UVICORN="$APP_DIR/.venv/bin/uvicorn"
+PID_FILE="$APP_DIR/.jukebox.pid"
+LOG_FILE="$APP_DIR/jukebox.log"
+
+read_host_port() {
+  local out
+  out="$("$VENV_PY" - "$APP_DIR/config.json" <<'PY' 2>/dev/null || echo "0.0.0.0 8000"
+import json, os, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+cfg = {}
+if p.exists():
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+host = os.getenv("JUKEBOX_HOST") or cfg.get("host") or "0.0.0.0"
+port = os.getenv("JUKEBOX_PORT") or cfg.get("port") or 8000
+print(f"{host} {port}")
+PY
+)"
+  HOST="${out%% *}"
+  PORT="${out##* }"
+}
+
+get_running_pids() {
+  local pids=()
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      pids+=("$pid")
+    fi
+  fi
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    local seen=0
+    for existing in "${pids[@]:-}"; do
+      if [[ "$existing" == "$p" ]]; then
+        seen=1
+        break
+      fi
+    done
+    if [[ "$seen" -eq 0 ]]; then
+      pids+=("$p")
+    fi
+  done < <(pgrep -f "[u]vicorn app.main:app" 2>/dev/null || true)
+
+  if [[ "${#pids[@]}" -gt 0 ]]; then
+    printf '%s\n' "${pids[@]}"
+  fi
+}
+
+cmd_start() {
+  read_host_port
+  local existing
+  existing="$(get_running_pids | head -n 1 || true)"
+  if [[ -n "$existing" ]]; then
+    echo "Party-Jukebox läuft bereits (PID: $existing, Port: $PORT)."
+    return 0
+  fi
+
+  if [[ ! -x "$UVICORN" ]]; then
+    echo "Fehler: $UVICORN nicht gefunden. Bitte .venv prüfen." >&2
+    return 1
+  fi
+
+  echo "Starte Party-Jukebox auf http://${HOST}:${PORT} ..."
+  (
+    cd "$APP_DIR"
+    nohup "$UVICORN" app.main:app --host "$HOST" --port "$PORT" --workers 1 >> "$LOG_FILE" 2>&1 < /dev/null &
+    echo $! > "$PID_FILE"
+  )
+
+  local pid
+  pid="$(cat "$PID_FILE")"
+  local ready=0
+  for _ in $(seq 1 40); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 0.25
+  done
+
+  if [[ "$ready" -eq 1 ]]; then
+    echo "Party-Jukebox gestartet (PID: $pid)."
+    print_health_summary "$PORT"
+    echo "  Kiosk:  http://127.0.0.1:${PORT}/"
+    echo "  Admin:  http://127.0.0.1:${PORT}/admin"
+    echo "  Gäste:  http://127.0.0.1:${PORT}/guest"
+    echo "  Logs:   jukebox logs -f"
+    return 0
+  else
+    echo "Fehler: Server antwortet nicht auf Port ${PORT}. Letzte Log-Zeilen:" >&2
+    tail -n 20 "$LOG_FILE" 2>/dev/null >&2 || true
+    return 1
+  fi
+}
+
+cmd_stop() {
+  local pids
+  mapfile -t pids < <(get_running_pids)
+  if [[ "${#pids[@]}" -eq 0 ]]; then
+    rm -f "$PID_FILE"
+    echo "Party-Jukebox läuft derzeit nicht."
+    return 0
+  fi
+
+  echo "Stoppe Party-Jukebox (PID: ${pids[*]}) ..."
+  for pid in "${pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+
+  for _ in $(seq 1 20); do
+    local still=0
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        still=1
+      fi
+    done
+    [[ "$still" -eq 0 ]] && break
+    sleep 0.25
+  done
+
+  for pid in "${pids[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  done
+
+  rm -f "$PID_FILE"
+  echo "Party-Jukebox gestoppt."
+}
+
+print_health_summary() {
+  local port="$1"
+  local health
+  health="$(curl -fsS "http://127.0.0.1:${port}/api/health" 2>/dev/null || true)"
+  if [[ -z "$health" ]]; then
+    echo "  Health: nicht erreichbar auf Port ${port}"
+    return
+  fi
+  "$VENV_PY" - "$health" <<'PY' 2>/dev/null || true
+import json, sys
+data = json.loads(sys.argv[1])
+lib = data.get("library", {})
+cli = data.get("clients", {})
+scan = data.get("last_scan", {})
+print(
+    f"  Musik:  {lib.get('total_tracks', 0)} Songs "
+    f"({len(lib.get('categories', []))} Kategorien, {lib.get('basis_tracks', 0)} in _basis) "
+    f"[{scan.get('music_dir', '—')}]"
+)
+print(
+    f"  Clients: {cli.get('total', 0)} gesamt "
+    f"(Kiosk: {cli.get('kiosk', 0)}, Gäste: {cli.get('guest', 0)}, Admin: {cli.get('admin', 0)})"
+)
+PY
+}
+
+cmd_status() {
+  read_host_port
+  local pids
+  mapfile -t pids < <(get_running_pids)
+  if [[ "${#pids[@]}" -eq 0 ]]; then
+    echo "Status: GESTOPPT (Party-Jukebox läuft nicht)"
+    return 3
+  fi
+
+  local main_pid="${pids[0]}"
+  local uptime
+  uptime="$(ps -o etime= -p "$main_pid" 2>/dev/null | xargs || echo "unbekannt")"
+  echo "Status: LÄUFT (PID: ${pids[*]}, Laufzeit: ${uptime}, Port: ${PORT})"
+  print_health_summary "$PORT"
+  echo "  Logfile: ${LOG_FILE}"
+  return 0
+}
+
+cmd_logs() {
+  if [[ ! -f "$LOG_FILE" ]]; then
+    echo "Noch keine Logdatei vorhanden: $LOG_FILE"
+    return 0
+  fi
+  if [[ "${1:-}" == "-f" || "${1:-}" == "--follow" ]]; then
+    exec tail -n 50 -f "$LOG_FILE"
+  else
+    local lines="${1:-40}"
+    if [[ "$lines" == "-n" ]]; then
+      lines="${2:-40}"
+    fi
+    tail -n "$lines" "$LOG_FILE"
+  fi
+}
+
+cmd_help() {
+  cat <<EOF
+Party-Jukebox Steuerung
+
+Verwendung:
+  jukebox start           Startet den Server im Hintergrund
+  jukebox stop            Stoppt den laufenden Server
+  jukebox restart         Startet den Server sauber neu
+  jukebox status          Zeigt Status, PID, Laufzeit, Songs & Clients
+  jukebox logs            Zeigt die letzten 40 Log-Zeilen
+  jukebox logs -f         Zeigt das Live-Log (Beenden mit Strg+C)
+EOF
+}
+
+case "${1:-help}" in
+  start)   cmd_start ;;
+  stop)    cmd_stop ;;
+  restart) cmd_stop; cmd_start ;;
+  status)  cmd_status ;;
+  logs)    shift; cmd_logs "$@" ;;
+  -h|--help|help) cmd_help ;;
+  *)
+    echo "Unbekannter Befehl: $1" >&2
+    echo "" >&2
+    cmd_help >&2
+    exit 2
+    ;;
+esac
