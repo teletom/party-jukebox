@@ -1,0 +1,4 @@
+.venv/
+*.db
+music_test/
+static/covers/*
