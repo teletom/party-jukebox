@@ -7,9 +7,11 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -128,36 +130,199 @@ class SystemConfigUpdateRequest(BaseModel):
 
 
 # ------------------------------------------------------------------
-# WebSocket Connection Manager
+# WebSocket Connection Manager (with Kiosk IDs, Self-Reload & Master Switch)
 # ------------------------------------------------------------------
+_KIOSK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,24}$")
+_KIOSK_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+WS_HEARTBEAT_TIMEOUT_SEC = 70.0
+
+
+def _generate_kiosk_id() -> str:
+    return "K-" + "".join(secrets.choice(_KIOSK_ALPHABET) for _ in range(4))
+
+
+def _parse_device_label(user_agent: str) -> str:
+    ua = user_agent or ""
+    if "Edg/" in ua:
+        browser = "Edge"
+    elif "Firefox/" in ua:
+        browser = "Firefox"
+    elif "Chromium/" in ua:
+        browser = "Chromium"
+    elif "Chrome/" in ua:
+        browser = "Chrome"
+    elif "Safari/" in ua:
+        browser = "Safari"
+    else:
+        browser = "Browser"
+
+    if "Android" in ua:
+        os_name = "Android"
+    elif "iPhone" in ua or "iPad" in ua:
+        os_name = "iOS"
+    elif "Windows" in ua:
+        os_name = "Windows"
+    elif "Mac OS X" in ua:
+        os_name = "macOS"
+    elif "Linux" in ua:
+        os_name = "Linux"
+    else:
+        os_name = "Unbekannt"
+    return f"{browser} / {os_name}"
+
+
+@dataclass
+class _ClientInfo:
+    ws: WebSocket
+    role: str
+    client_id: str
+    ip: str
+    device: str
+    is_local: bool
+    connected_at: float
+    last_seen: float
+
+
 class ConnectionManager:
     def __init__(self) -> None:
-        self._connections: dict[WebSocket, str] = {}
+        self._connections: dict[WebSocket, _ClientInfo] = {}
         self._kiosk_master: Optional[WebSocket] = None
         self._lock = asyncio.Lock()
 
-    async def connect(self, ws: WebSocket, role: str) -> bool:
-        await ws.accept()
-        is_master = False
-        async with self._lock:
-            self._connections[ws] = role
-            if role == "kiosk" and self._kiosk_master is None:
-                self._kiosk_master = ws
-                is_master = True
-        return is_master
+    def _sanitize_kiosk_id(self, raw: Optional[str]) -> str:
+        if raw:
+            cleaned = raw.strip()
+            if _KIOSK_ID_RE.match(cleaned):
+                return cleaned.upper()
+        return _generate_kiosk_id()
 
-    async def disconnect(self, ws: WebSocket) -> Optional[WebSocket]:
+    async def connect(
+        self,
+        ws: WebSocket,
+        role: str,
+        raw_client_id: Optional[str] = None,
+        ip: str = "unknown",
+        user_agent: str = "",
+    ) -> tuple[_ClientInfo, bool, Optional[WebSocket]]:
+        """
+        Accept WebSocket and register client metadata.
+        If a kiosk reconnects with the same client_id (page reload / reconnect),
+        it atomically replaces its stale socket and preserves Master status.
+        Returns: (client_info, is_master, replaced_stale_ws)
+        """
+        await ws.accept()
+        now = time.time()
+        client_id = self._sanitize_kiosk_id(raw_client_id) if role == "kiosk" else (raw_client_id or secrets.token_hex(4))
+        info = _ClientInfo(
+            ws=ws,
+            role=role,
+            client_id=client_id,
+            ip=ip,
+            device=_parse_device_label(user_agent),
+            is_local=ip in {"127.0.0.1", "::1", "localhost"},
+            connected_at=now,
+            last_seen=now,
+        )
+
+        is_master = False
+        replaced_ws: Optional[WebSocket] = None
+
+        async with self._lock:
+            if role == "kiosk":
+                # Replace any stale socket from the exact same kiosk tab (reload/reconnect)
+                for old_ws, old_info in list(self._connections.items()):
+                    if old_info.role == "kiosk" and old_info.client_id == client_id:
+                        replaced_ws = old_ws
+                        self._connections.pop(old_ws, None)
+                        if self._kiosk_master is old_ws:
+                            self._kiosk_master = ws
+                            is_master = True
+                        break
+
+                self._connections[ws] = info
+                if self._kiosk_master is None:
+                    self._kiosk_master = ws
+                    is_master = True
+                elif self._kiosk_master is ws:
+                    is_master = True
+            else:
+                self._connections[ws] = info
+
+        if replaced_ws is not None:
+            try:
+                await replaced_ws.close(code=1000, reason="Replaced by reconnect")
+            except Exception:
+                pass
+
+        return info, is_master, replaced_ws
+
+    async def touch(self, ws: WebSocket) -> None:
+        async with self._lock:
+            info = self._connections.get(ws)
+            if info is not None:
+                info.last_seen = time.time()
+
+    async def disconnect(self, ws: WebSocket) -> tuple[bool, Optional[WebSocket]]:
+        """Remove a WebSocket. Returns (was_kiosk, promoted_kiosk_ws)."""
+        was_kiosk = False
         promoted_kiosk: Optional[WebSocket] = None
         async with self._lock:
-            self._connections.pop(ws, None)
+            removed = self._connections.pop(ws, None)
+            if removed is not None and removed.role == "kiosk":
+                was_kiosk = True
             if self._kiosk_master is ws:
                 self._kiosk_master = None
-                for candidate, role in self._connections.items():
-                    if role == "kiosk":
+                for candidate, info in self._connections.items():
+                    if info.role == "kiosk":
                         self._kiosk_master = candidate
                         promoted_kiosk = candidate
                         break
-        return promoted_kiosk
+        return was_kiosk, promoted_kiosk
+
+    async def set_kiosk_master(self, target_client_id: str) -> tuple[bool, Optional[WebSocket], list[WebSocket]]:
+        """
+        Manually assign Audio-Master status to a connected kiosk by client_id.
+        Returns (found, new_master_ws, other_kiosk_sockets).
+        """
+        norm = target_client_id.strip().upper()
+        async with self._lock:
+            target_ws: Optional[WebSocket] = None
+            kiosk_sockets: list[WebSocket] = []
+            for ws, info in self._connections.items():
+                if info.role == "kiosk":
+                    kiosk_sockets.append(ws)
+                    if info.client_id.upper() == norm:
+                        target_ws = ws
+            if target_ws is None:
+                return False, None, []
+            self._kiosk_master = target_ws
+            others = [ws for ws in kiosk_sockets if ws is not target_ws]
+            return True, target_ws, others
+
+    @property
+    def kiosk_master_id(self) -> Optional[str]:
+        if self._kiosk_master is None:
+            return None
+        info = self._connections.get(self._kiosk_master)
+        return info.client_id if info else None
+
+    def list_kiosks(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for ws, info in list(self._connections.items()):
+            if info.role == "kiosk":
+                items.append(
+                    {
+                        "client_id": info.client_id,
+                        "ip": info.ip,
+                        "device": info.device,
+                        "is_local": info.is_local,
+                        "connected_at": info.connected_at,
+                        "last_seen": info.last_seen,
+                        "is_master": ws is self._kiosk_master,
+                    }
+                )
+        items.sort(key=lambda x: (0 if x["is_master"] else 1, x["connected_at"]))
+        return items
 
     async def send_personal(self, ws: WebSocket, event_type: str, payload: dict[str, Any]) -> None:
         msg = json.dumps({"type": event_type, "payload": payload, "server_ts": time.time()})
@@ -166,10 +331,19 @@ class ConnectionManager:
         except Exception:
             await self.disconnect(ws)
 
-    async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
+    async def broadcast(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        roles: Optional[set[str]] = None,
+    ) -> None:
         msg = json.dumps({"type": event_type, "payload": payload, "server_ts": time.time()})
         async with self._lock:
-            targets = list(self._connections.keys())
+            targets = [
+                ws
+                for ws, info in self._connections.items()
+                if roles is None or info.role in roles
+            ]
         stale: list[WebSocket] = []
         for ws in targets:
             try:
@@ -179,12 +353,35 @@ class ConnectionManager:
         for ws in stale:
             await self.disconnect(ws)
 
+    async def broadcast_kiosk_roster(self) -> None:
+        """Push updated kiosk list to Admins and current master_id to all Kiosks."""
+        kiosks = self.list_kiosks()
+        master_id = self.kiosk_master_id
+        await self.broadcast(
+            "KIOSKS_UPDATED",
+            {"kiosks": kiosks, "master_id": master_id},
+            roles={"admin"},
+        )
+        # Keep non-master kiosks aware of who currently holds Master status
+        async with self._lock:
+            kiosk_targets = [
+                (ws, ws is self._kiosk_master)
+                for ws, info in self._connections.items()
+                if info.role == "kiosk"
+            ]
+        for ws, is_master in kiosk_targets:
+            await self.send_personal(
+                ws,
+                "KIOSK_MASTER_CHANGED",
+                {"is_kiosk_master": is_master, "master_id": master_id},
+            )
+
     @property
     def client_counts(self) -> dict[str, int]:
         counts = {"total": len(self._connections), "kiosk": 0, "guest": 0, "admin": 0}
-        for role in self._connections.values():
-            if role in counts:
-                counts[role] += 1
+        for info in self._connections.values():
+            if info.role in counts:
+                counts[info.role] += 1
         return counts
 
 
@@ -1049,22 +1246,77 @@ def create_app(custom_config: Optional[AppConfig] = None) -> FastAPI:
         }
 
     # ------------------------------------------------------------------
+    # Admin Kiosk Audio-Master Management Endpoints
+    # ------------------------------------------------------------------
+    @app.get("/api/admin/kiosks", dependencies=[Depends(require_admin)])
+    async def admin_list_kiosks() -> dict[str, Any]:
+        return {
+            "kiosks": ws_manager.list_kiosks(),
+            "master_id": ws_manager.kiosk_master_id,
+        }
+
+    @app.post("/api/admin/kiosks/{client_id}/master", dependencies=[Depends(require_admin)])
+    async def admin_set_kiosk_master(client_id: str) -> dict[str, Any]:
+        found, _, _ = await ws_manager.set_kiosk_master(client_id)
+        if not found:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Kiosk '{client_id}' ist aktuell nicht verbunden.",
+            )
+        await ws_manager.broadcast_kiosk_roster()
+        return {
+            "master_id": ws_manager.kiosk_master_id,
+            "kiosks": ws_manager.list_kiosks(),
+        }
+
+    # ------------------------------------------------------------------
     # WebSocket Endpoint
     # ------------------------------------------------------------------
     @app.websocket("/ws")
-    async def websocket_endpoint(ws: WebSocket, role: str = Query(default="guest")) -> None:
+    async def websocket_endpoint(
+        ws: WebSocket,
+        role: str = Query(default="guest"),
+        client_id: Optional[str] = Query(default=None),
+    ) -> None:
         normalized_role = role if role in {"kiosk", "guest", "admin"} else "guest"
-        is_master = await ws_manager.connect(ws, normalized_role)
+        client_ip = ws.client.host if ws.client else "unknown"
+        user_agent = ws.headers.get("user-agent", "")
+        info, is_master, _ = await ws_manager.connect(
+            ws,
+            normalized_role,
+            raw_client_id=client_id,
+            ip=client_ip,
+            user_agent=user_agent,
+        )
         try:
             state = build_state_payload(
                 request_host=ws.headers.get("host"),
                 scheme="http",
             )
             state["is_kiosk_master"] = is_master if normalized_role == "kiosk" else False
+            if normalized_role == "kiosk":
+                state["kiosk_id"] = info.client_id
+                state["master_kiosk_id"] = ws_manager.kiosk_master_id
             await ws_manager.send_personal(ws, "STATE_SYNC", state)
 
+            if normalized_role == "kiosk":
+                await ws_manager.broadcast(
+                    "KIOSKS_UPDATED",
+                    {"kiosks": ws_manager.list_kiosks(), "master_id": ws_manager.kiosk_master_id},
+                    roles={"admin"},
+                )
+
             while True:
-                raw = await ws.receive_text()
+                try:
+                    raw = await asyncio.wait_for(ws.receive_text(), timeout=WS_HEARTBEAT_TIMEOUT_SEC)
+                except asyncio.TimeoutError:
+                    logger.info("WebSocket heartbeat timeout for %s (%s)", normalized_role, info.client_id)
+                    try:
+                        await ws.close(code=1001, reason="Heartbeat timeout")
+                    except Exception:
+                        pass
+                    break
+                await ws_manager.touch(ws)
                 try:
                     data = json.loads(raw)
                 except json.JSONDecodeError:
@@ -1074,13 +1326,16 @@ def create_app(custom_config: Optional[AppConfig] = None) -> FastAPI:
         except WebSocketDisconnect:
             pass
         finally:
-            promoted = await ws_manager.disconnect(ws)
-            if promoted is not None:
-                await ws_manager.send_personal(
-                    promoted,
-                    "KIOSK_MASTER_CHANGED",
-                    {"is_kiosk_master": True},
-                )
+            was_kiosk, promoted = await ws_manager.disconnect(ws)
+            if was_kiosk:
+                if promoted is not None:
+                    await ws_manager.broadcast_kiosk_roster()
+                else:
+                    await ws_manager.broadcast(
+                        "KIOSKS_UPDATED",
+                        {"kiosks": ws_manager.list_kiosks(), "master_id": ws_manager.kiosk_master_id},
+                        roles={"admin"},
+                    )
 
     return app
 

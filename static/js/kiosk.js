@@ -4,6 +4,23 @@
 (() => {
   const { escapeHtml, formatTime, formatMinutes, showToast, apiFetch, applyTheme, JukeboxSocket, ICONS } = window.JukeboxCommon;
 
+  function getOrCreateKioskId() {
+    const KEY = "jukebox_kiosk_id";
+    try {
+      const existing = window.sessionStorage.getItem(KEY);
+      if (existing && /^[A-Z0-9_-]{3,20}$/.test(existing)) return existing;
+    } catch {}
+    const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let code = "K-";
+    for (let i = 0; i < 4; i++) {
+      code += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    try {
+      window.sessionStorage.setItem(KEY, code);
+    } catch {}
+    return code;
+  }
+
   const state = {
     queue: { playing: null, up_next: null, queued: [] },
     settings: {},
@@ -16,10 +33,13 @@
     offset: 0,
     limit: 60,
     isMaster: true,
+    kioskId: getOrCreateKioskId(),
+    masterKioskId: null,
   };
 
   const els = {
     wsDot: document.getElementById("ws-dot"),
+    kioskIdBadge: document.getElementById("kiosk-id-badge"),
     pausedBanner: document.getElementById("paused-banner"),
     secondaryBanner: document.getElementById("secondary-banner"),
     searchInput: document.getElementById("search-input"),
@@ -256,7 +276,18 @@
     } else {
       els.pausedBanner.classList.add("hidden");
     }
+    if (els.kioskIdBadge) {
+      if (state.isMaster) {
+        els.kioskIdBadge.textContent = `${state.kioskId} • 🔊 Master`;
+        els.kioskIdBadge.className = "badge badge-playing";
+      } else {
+        els.kioskIdBadge.textContent = `${state.kioskId} • 🔇 Stumm`;
+        els.kioskIdBadge.className = "badge badge-next";
+      }
+    }
     if (!state.isMaster) {
+      const masterInfo = state.masterKioskId ? `Master: ${state.masterKioskId}` : "Master-Kiosk aktiv";
+      els.secondaryBanner.textContent = `Zweiter Kiosk (${state.kioskId}) – Audio ist hier stummgeschaltet (${masterInfo}). Im Admin-Panel umschaltbar.`;
       els.secondaryBanner.classList.remove("hidden");
     } else {
       els.secondaryBanner.classList.add("hidden");
@@ -528,6 +559,8 @@
 
       if (type === "STATE_SYNC") {
         state.isMaster = Boolean(payload.is_kiosk_master);
+        if (payload.kiosk_id) state.kioskId = payload.kiosk_id;
+        state.masterKioskId = payload.master_kiosk_id || (state.isMaster ? state.kioskId : null);
         audioEngine.setSecondaryMute(!state.isMaster);
         state.queue = payload.queue || state.queue;
         state.theme = payload.theme || state.theme;
@@ -555,13 +588,20 @@
         await audioEngine.syncQueue(state.queue.playing, state.queue.up_next);
         updateUnlockOverlay();
       } else if (type === "KIOSK_MASTER_CHANGED") {
+        const wasMaster = state.isMaster;
         state.isMaster = Boolean(payload.is_kiosk_master);
+        if (payload.master_id !== undefined) state.masterKioskId = payload.master_id;
         audioEngine.setSecondaryMute(!state.isMaster);
         renderBanners();
-        updateUnlockOverlay();
         if (state.isMaster) {
+          if (!wasMaster) {
+            showToast(`Dieser Kiosk (${state.kioskId}) ist jetzt Audio-Master!`, "success");
+          }
           await audioEngine.syncQueue(state.queue.playing, state.queue.up_next);
+        } else if (wasMaster) {
+          showToast(`Audio-Master wurde an ${state.masterKioskId || "anderen Kiosk"} übergeben.`, "info");
         }
+        updateUnlockOverlay();
       } else if (type === "QUEUE_UPDATED") {
         state.queue = payload.queue;
         renderNowPlaying();
@@ -615,7 +655,7 @@
         showToast(`Bibliothek aktualisiert (${payload.stats.total_tracks} Songs)`, "success");
       }
     },
-  });
+  }, state.kioskId);
 
   socket.connect();
 })();

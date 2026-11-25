@@ -154,9 +154,10 @@ window.JukeboxCommon = (() => {
 
   /* Auto-reconnecting WebSocket Manager */
   class JukeboxSocket {
-    constructor(role, handlers = {}) {
+    constructor(role, handlers = {}, clientId = null) {
       this.role = role;
       this.handlers = handlers;
+      this.clientId = clientId;
       this.ws = null;
       this.retryMs = 1000;
       this.pingTimer = null;
@@ -168,7 +169,9 @@ window.JukeboxCommon = (() => {
       if (this.closed) return;
       clearTimeout(this.reconnectTimer);
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${proto}//${window.location.host}/ws?role=${encodeURIComponent(this.role)}`;
+      const params = new URLSearchParams({ role: this.role });
+      if (this.clientId) params.set("client_id", this.clientId);
+      const url = `${proto}//${window.location.host}/ws?${params.toString()}`;
       try {
         this.ws = new WebSocket(url);
       } catch {

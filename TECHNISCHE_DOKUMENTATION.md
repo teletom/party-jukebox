@@ -31,7 +31,7 @@ Die **Lokale Party-Jukebox** ist eine vollständig **offline-fähige** Webanwend
 ### Zentrale Designprinzipien
 
 - **100 % Offline-Fähigkeit:** Keine externen Fonts, Skripte oder Frameworks; alle System-Font-Stacks, SVG-Icons, QR-Codes, Cover-Platzhalter und Themes werden lokal gerendert bzw. ausgeliefert.
-- **Single-Master-Audio-Architektur:** Nur der erste verbundene Kiosk-Tab (`role=kiosk`) erhält den Master-Status für die Audio-Wiedergabe. Weitere Kiosk-Tabs werden automatisch stummgeschaltet; beim Trennen des Masters erfolgt ein Failover (`KIOSK_MASTER_CHANGED`). Gäste-Smartphones spielen selbst kein Audio ab.
+- **Single-Master-Audio-Architektur:** Nur ein verbundener Kiosk-Tab (`role=kiosk`) hält die Audio-Master-Rolle; weitere Kiosk-Tabs werden automatisch stummgeschaltet. Jeder Kiosk-Tab erhält eine eindeutige, im Header angezeigte Kennung (`K-XXXX` via `sessionStorage`), ersetzt beim Reload automatisch seine eigene alte Verbindung und kann im Admin-Panel jederzeit gezielt als Audio-Master bestimmt werden. Bei Verbindungsabbruch oder 70 s Heartbeat-Timeout erfolgt ein automatisches Failover (`KIOSK_MASTER_CHANGED`). Gäste-Smartphones spielen selbst kein Audio ab.
 - **Single-Process-Backend (`--workers 1`):** WebSocket-Hub, Kiosk-Master-Verwaltung, In-Memory-Locks (`queue_lock`, `scan_lock`), Admin-HMAC-Secret und Kiosk-Vote-Debounce leben im Prozessspeicher.
 - **Read-Only-Musikbibliothek:** Der Musikordner wird ausschließlich lesend durchsucht; extrahierte Cover-Thumbnails, SQLite-Datenbank und benutzerdefinierte Themes werden getrennt im Datenverzeichnis abgelegt.
 - **Zero-Silence-Betrieb:** Ein mehrstufiger `_basis`-Fallback-Mechanismus stellt sicher, dass `playing` (Position 1) und `up_next` (Position 2) jederzeit gefüllt sind, solange mindestens ein Track existiert.
@@ -445,15 +445,18 @@ Beim Speichern eines Themes (`save_theme`) werden `config.json` und `theme.css` 
 | `GET` | `/api/admin/system-config` | **Admin** | Liefert System-Konfiguration (`music_dir`, `public_base_url`, effektive Gäste-URL, Pfade, Schreibbarkeit, ENV-Overrides) |
 | `PATCH` | `/api/admin/system-config` | **Admin** | Ändert `music_dir`, `public_base_url` und/oder `admin_pin` live, persistiert in SQLite `system_config` + `config.json` und startet optional direkt einen Musik-Scan |
 | `GET` | `/api/admin/browse-dirs` | **Admin** | Verzeichnis-Browser für die Touch-Ordnerauswahl im Admin-Panel (`?path=...`, liefert Unterordner, Audioanzahl & `_basis`-Status) |
+| `GET` | `/api/admin/kiosks` | **Admin** | Listet alle aktuell verbundenen Kiosk-Clients (`client_id`, `ip`, `device`, `is_local`, `connected_at`, `is_master`) |
+| `POST` | `/api/admin/kiosks/{client_id}/master` | **Admin** | Überträgt den Audio-Master-Status live an den Kiosk mit der Kennung `client_id` und schaltet alle anderen Kiosks stumm |
 
-### WebSocket-Protokoll (`/ws?role=kiosk|guest|admin`)
+### WebSocket-Protokoll (`/ws?role=kiosk|guest|admin&client_id=<optional>`)
 
-Alle Nachrichten folgen dem JSON-Format `{"type": "<EVENT>", "payload": {...}, "server_ts": <unix_float>}`. Clients senden alle 25 Sekunden `{"type": "PING"}` und erhalten `PONG`; bei Verbindungsabbruch erfolgt exponentielles Reconnect-Backoff (1 s → max. 10 s).
+Alle Nachrichten folgen dem JSON-Format `{"type": "<EVENT>", "payload": {...}, "server_ts": <unix_float>}`. Clients senden alle 25 Sekunden `{"type": "PING"}` und erhalten `PONG`; serverseitig werden inaktive Verbindungen nach **70 Sekunden ohne Nachricht** (`WS_HEARTBEAT_TIMEOUT_SEC`) sauber geschlossen, um „Geister-Kiosks“ zu vermeiden. Kiosk-Clients übergeben ihre per `sessionStorage` gespeicherte Kennung (`client_id=K-XXXX`), sodass ein Browser-Reload seine eigene Alt-Verbindung atomar ersetzt und den Master-Status behält. Bei Verbindungsabbruch erfolgt clientseitig exponentielles Reconnect-Backoff (1 s → max. 10 s).
 
 | Event-Typ | Empfänger | Auslöser / Inhalt |
 | :--- | :--- | :--- |
-| `STATE_SYNC` | Persönlich (bei Connect) | Vollständiger Zustand inkl. `is_kiosk_master` |
-| `KIOSK_MASTER_CHANGED` | Persönlich (bei Failover) | Überträgt Audio-Master-Rolle an nächsten offenen Kiosk-Tab |
+| `STATE_SYNC` | Persönlich (bei Connect) | Vollständiger Zustand inkl. `is_kiosk_master`, `kiosk_id` & `master_kiosk_id` |
+| `KIOSK_MASTER_CHANGED` | Persönlich (Kiosks) | Überträgt oder entzieht die Audio-Master-Rolle (`{is_kiosk_master, master_id}`) bei Failover oder manuellem Admin-Wechsel |
+| `KIOSKS_UPDATED` | Broadcast (nur `admin`) | Aktuelle Liste verbundener Kiosks inkl. IP, Gerät/OS, `is_local` und `master_id` |
 | `QUEUE_UPDATED` | Broadcast | Aktueller Queue-Snapshot (`playing`, `up_next`, `queued`) |
 | `NOW_PLAYING_CHANGED` | Broadcast | Neuer `playing`- und `up_next`-Slot nach Trackwechsel / `sync-start` |
 | `THEME_CHANGED` | Broadcast | Vollständige Theme-Konfiguration für Live-CSS-/Logo-Hot-Swap |
@@ -519,7 +522,7 @@ flowchart LR
 ### Ansichten im Überblick
 
 1. **50"-Touch-Kiosk (`/` – [`kiosk.html`](templates/kiosk.html), [`kiosk.js`](static/js/kiosk.js)):**
-   - **60/40-Split-Screen:** Links Header, Suche, horizontale Kategorie-Chips, paginierte Song-Liste (`limit=60`) und einblendbare **deutsche QWERTZ-Touch-Tastatur**; rechts Now-Playing-Karte mit Live-QR-Code, Mini-Frequenz-Balken-Visualizer, Fortschrittsbalken und Warteschlange.
+   - **60/40-Split-Screen:** Links Header (inkl. sichtbarer Kiosk-Kennung `K-XXXX • Master/Stumm`), Suche, horizontale Kategorie-Chips, paginierte Song-Liste (`limit=60`) und einblendbare **deutsche QWERTZ-Touch-Tastatur**; rechts Now-Playing-Karte mit Live-QR-Code, Mini-Frequenz-Balken-Visualizer, Fortschrittsbalken und Warteschlange.
    - **Versteckter Admin-Zugang:** 5-Sekunden-Long-Press auf das Logo links oben mit animiertem SVG-Fortschrittsring (ab 500 ms sichtbar) öffnet das Touch-PIN-Modal.
 2. **Gäste-Smartphone-Remote (`/guest` – [`guest.html`](templates/guest.html), [`guest.js`](static/js/guest.js)):**
    - Mobile-First-Layout mit 2 Tabs (*Musik suchen* / *Warteschlange*) und Kontingent-Badge (`x / 3 Wünsche`).
@@ -527,7 +530,7 @@ flowchart LR
    - **Sleep-Recovery:** `visibilitychange`-Listener ruft beim Aufwecken des Smartphones sofort `/api/state` ab.
 3. **Admin-Panel (`/admin` – [`admin.html`](templates/admin.html), [`admin.js`](static/js/admin.js)):**
    - Touch-PIN-Keypad + Unterstützung physischer Tastaturen.
-   - Live-Steuerung für Skip (1,5 s Crossfade), Play/Pause, Master-Lautstärke (80 ms Debounce) + Mute, Wunsch-Pause, Queue-Moderation, Party-Reset (Queue leeren / Cooldowns zurücksetzen), Bibliotheks-Rescan, Live-Theme-Switcher, Visualizer-Remote, den **Theme-Editor mit Echtzeit-Vorschau** sowie die **System-Konfiguration** (Musikordner inkl. interaktivem Ordner-Browser, QR-Basis-URL mit Live-Update am Kiosk, Admin-PIN-Änderung).
+   - Live-Steuerung für Skip (1,5 s Crossfade), Play/Pause, Master-Lautstärke (80 ms Debounce) + Mute, Wunsch-Pause, **Verbundene Kiosks & Audio-Master-Umschaltung** (mit Kiosk-Kennung `K-XXXX`, IP & Gerät), Queue-Moderation, Party-Reset (Queue leeren / Cooldowns zurücksetzen), Bibliotheks-Rescan, Live-Theme-Switcher, Visualizer-Remote, den **Theme-Editor mit Echtzeit-Vorschau** sowie die **System-Konfiguration** (Musikordner inkl. interaktivem Ordner-Browser, QR-Basis-URL mit Live-Update am Kiosk, Admin-PIN-Änderung).
 
 ### Full-Screen Audio-Visualizer ([`static/js/visualizer.js`](static/js/visualizer.js))
 

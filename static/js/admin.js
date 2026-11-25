@@ -10,6 +10,7 @@
     settings: {},
     themes: [],
     stats: {},
+    kiosks: [],
   };
 
   const els = {
@@ -87,6 +88,8 @@
     tePreviewMeta: document.getElementById("te-preview-meta"),
     tePreviewBtn: document.getElementById("te-preview-btn"),
     // System-Config Controls
+    admKioskList: document.getElementById("adm-kiosk-list"),
+    admKioskCount: document.getElementById("adm-kiosk-count"),
     cfgStorageBadge: document.getElementById("cfg-storage-badge"),
     cfgMusicDir: document.getElementById("cfg-music-dir"),
     cfgMusicStatus: document.getElementById("cfg-music-status"),
@@ -737,20 +740,77 @@
     }
   });
 
+  function renderKiosks() {
+    const list = state.kiosks || [];
+    els.admKioskCount.textContent = `${list.length} verbunden`;
+    els.admKioskCount.className = `badge ${list.length > 0 ? "badge-accent" : "badge-muted"}`;
+
+    if (list.length === 0) {
+      els.admKioskList.innerHTML = `<div style="color:var(--text-muted);padding:10px 0;font-size:0.9rem;">Aktuell ist kein Kiosk-Fenster (<code>/</code>) verbunden.</div>`;
+      return;
+    }
+
+    els.admKioskList.innerHTML = list.map((k) => {
+      const since = k.connected_at ? new Date(k.connected_at * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "—";
+      const localTag = k.is_local ? `<span class="badge badge-accent" style="font-size:0.7rem;padding:2px 8px;">Lokal (Host)</span>` : "";
+      const statusBadge = k.is_master
+        ? `<span class="badge badge-playing">🔊 Audio-Master</span>`
+        : `<span class="badge badge-muted">🔇 Stumm</span>`;
+      const actionBtn = k.is_master
+        ? `<span class="badge badge-playing" style="min-height:42px;padding:0 12px;">Aktiv</span>`
+        : `<button type="button" class="btn btn-primary" style="min-height:44px;padding:8px 14px;font-size:0.88rem;" data-set-master="${escapeHtml(k.client_id)}">Ton hierhin</button>`;
+
+      return `
+        <div class="kiosk-roster-item ${k.is_master ? "kiosk-roster-item--master" : ""}">
+          <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:4px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="kiosk-id-pill">${escapeHtml(k.client_id)}</span>
+              ${statusBadge}
+              ${localTag}
+            </div>
+            <div style="font-size:0.82rem;color:var(--text-secondary);">
+              ${escapeHtml(k.device)} • IP: <code>${escapeHtml(k.ip)}</code> • seit ${since}
+            </div>
+          </div>
+          <div>${actionBtn}</div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  els.admKioskList.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-set-master]");
+    if (!btn) return;
+    const targetId = btn.dataset.setMaster;
+    try {
+      const res = await apiFetch(`/api/admin/kiosks/${encodeURIComponent(targetId)}/master`, {
+        method: "POST",
+      });
+      state.kiosks = res.kiosks || state.kiosks;
+      renderKiosks();
+      showToast(`Audio-Master auf ${targetId} umgeschaltet!`, "success");
+    } catch (err) {
+      showToast(err.message || "Umschalten fehlgeschlagen.", "error");
+    }
+  });
+
   async function loadAll() {
-    const [st, th, sys] = await Promise.all([
+    const [st, th, sys, ks] = await Promise.all([
       apiFetch("/api/state"),
       apiFetch("/api/themes"),
       apiFetch("/api/admin/system-config"),
+      apiFetch("/api/admin/kiosks"),
     ]);
     state.queue = st.queue;
     state.settings = st.settings;
     state.stats = st.stats;
     state.themes = th.themes || [];
+    state.kiosks = ks.kiosks || [];
     applyTheme(st.theme);
     renderPlaybackAndSettings();
     renderQueue();
     renderThemes();
+    renderKiosks();
     renderSystemConfig(sys.system_config);
     const initialTheme = state.themes.find((t) => t.id === (state.settings.active_theme || "default")) || state.themes[0];
     loadThemeIntoEditor(initialTheme || null);
@@ -945,6 +1005,9 @@
       } else if (type === "SCAN_STATUS" && !payload.running && payload.stats) {
         state.stats = payload.stats;
         renderScanInfo(payload.result);
+      } else if (type === "KIOSKS_UPDATED") {
+        state.kiosks = payload.kiosks || [];
+        renderKiosks();
       }
     },
   });
