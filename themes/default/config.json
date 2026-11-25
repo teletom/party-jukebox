@@ -16,5 +16,7 @@
   "text_secondary": "#cbd5e1",
   "gradient_angle": 145,
   "bg_overlay_opacity": 0.58,
-  "border_radius": 16
+  "border_radius": 16,
+  "logo_file": null,
+  "bg_image_file": null
 }

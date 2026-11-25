@@ -5,6 +5,7 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+*.log
 data/
 music_test/
 static/covers/*
