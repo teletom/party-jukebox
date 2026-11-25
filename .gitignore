@@ -1,4 +1,11 @@
 .venv/
+__pycache__/
+*.pyc
+*.pyo
 *.db
+*.db-wal
+*.db-shm
+data/
 music_test/
 static/covers/*
+!static/covers/.gitkeep
