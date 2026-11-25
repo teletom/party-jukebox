@@ -1,5 +1,5 @@
 {
-  "music_dir": "./music_test",
+  "music_dir": "./music",
   "db_path": "./jukebox.db",
   "covers_dir": "./static/covers",
   "admin_pin": "1234",

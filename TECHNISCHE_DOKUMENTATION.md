@@ -241,6 +241,12 @@ erDiagram
         TEXT value "JSON-serialisierter Wert"
         REAL updated_at
     }
+
+    system_config {
+        TEXT key PK
+        TEXT value "Admin-only Overrides (music_dir, public_base_url, admin_pin)"
+        REAL updated_at
+    }
 ```
 
 ### Indizes
@@ -436,6 +442,9 @@ Beim Speichern eines Themes (`save_theme`) werden `config.json` und `theme.css` 
 | `DELETE` | `/api/admin/themes/{theme_id}` | **Admin** | Löscht ein eigenes Theme (schützt Built-ins; schaltet bei Bedarf zurück auf `default`) |
 | `POST` | `/api/admin/visualizer` | **Admin** | Steuert Kiosk-Vollbild-Visualizer (`active`, `mode`, `orientation`, `logo_motion`, `show_hud`) |
 | `POST` | `/api/admin/rescan` | **Admin** | Startet inkrementellen Musik-Scan (`SCAN_STATUS`-Broadcasts, 409 bei parallelem Lauf) |
+| `GET` | `/api/admin/system-config` | **Admin** | Liefert System-Konfiguration (`music_dir`, `public_base_url`, effektive Gäste-URL, Pfade, Schreibbarkeit, ENV-Overrides) |
+| `PATCH` | `/api/admin/system-config` | **Admin** | Ändert `music_dir`, `public_base_url` und/oder `admin_pin` live, persistiert in SQLite `system_config` + `config.json` und startet optional direkt einen Musik-Scan |
+| `GET` | `/api/admin/browse-dirs` | **Admin** | Verzeichnis-Browser für die Touch-Ordnerauswahl im Admin-Panel (`?path=...`, liefert Unterordner, Audioanzahl & `_basis`-Status) |
 
 ### WebSocket-Protokoll (`/ws?role=kiosk|guest|admin`)
 
@@ -518,7 +527,7 @@ flowchart LR
    - **Sleep-Recovery:** `visibilitychange`-Listener ruft beim Aufwecken des Smartphones sofort `/api/state` ab.
 3. **Admin-Panel (`/admin` – [`admin.html`](templates/admin.html), [`admin.js`](static/js/admin.js)):**
    - Touch-PIN-Keypad + Unterstützung physischer Tastaturen.
-   - Live-Steuerung für Skip (1,5 s Crossfade), Play/Pause, Master-Lautstärke (80 ms Debounce) + Mute, Wunsch-Pause, Queue-Moderation, Party-Reset (Queue leeren / Cooldowns zurücksetzen), Bibliotheks-Rescan, Live-Theme-Switcher, Visualizer-Remote und den vollständigen **Theme-Editor mit Echtzeit-Vorschau**.
+   - Live-Steuerung für Skip (1,5 s Crossfade), Play/Pause, Master-Lautstärke (80 ms Debounce) + Mute, Wunsch-Pause, Queue-Moderation, Party-Reset (Queue leeren / Cooldowns zurücksetzen), Bibliotheks-Rescan, Live-Theme-Switcher, Visualizer-Remote, den **Theme-Editor mit Echtzeit-Vorschau** sowie die **System-Konfiguration** (Musikordner inkl. interaktivem Ordner-Browser, QR-Basis-URL mit Live-Update am Kiosk, Admin-PIN-Änderung).
 
 ### Full-Screen Audio-Visualizer ([`static/js/visualizer.js`](static/js/visualizer.js))
 

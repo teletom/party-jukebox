@@ -1495,3 +1495,99 @@ button:disabled {
   background: rgba(255, 255, 255, 0.04);
   border: 1px dashed var(--border-color);
 }
+
+/* ==========================================================================
+   Admin System-Config & Directory Browser
+   ========================================================================== */
+.sys-config-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .sys-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dir-browser {
+  border-radius: 14px;
+  border: 1px solid var(--border-color);
+  background: rgba(0, 0, 0, 0.28);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dir-browser-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.dir-browser-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88rem;
+  font-weight: 700;
+  word-break: break-all;
+}
+
+.dir-browser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.dir-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  text-align: left;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.dir-item:hover {
+  border-color: var(--accent-color);
+  background: rgba(99, 102, 241, 0.16);
+}
+
+.sys-meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  font-size: 0.82rem;
+}
+
+.sys-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.sys-meta-row code {
+  color: var(--text-primary);
+  word-break: break-all;
+}

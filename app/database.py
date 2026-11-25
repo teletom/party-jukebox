@@ -75,6 +75,12 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS system_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -168,6 +174,34 @@ class Database:
                     (key, json.dumps(value), now),
                 )
         return self.get_settings()
+
+    # ------------------------------------------------------------------
+    # Private System Config Overrides (Admin-only, never exposed via /api/state)
+    # ------------------------------------------------------------------
+    def get_system_config(self) -> dict[str, Any]:
+        with self.transaction() as conn:
+            rows = conn.execute("SELECT key, value FROM system_config").fetchall()
+        result: dict[str, Any] = {}
+        for row in rows:
+            try:
+                result[row["key"]] = json.loads(row["value"])
+            except json.JSONDecodeError:
+                result[row["key"]] = row["value"]
+        return result
+
+    def update_system_config(self, updates: dict[str, Any]) -> dict[str, Any]:
+        now = time.time()
+        with self.transaction() as conn:
+            for key, value in updates.items():
+                conn.execute(
+                    """
+                    INSERT INTO system_config (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    (key, json.dumps(value), now),
+                )
+        return self.get_system_config()
 
     # ------------------------------------------------------------------
     # Scanner / Track Persistence

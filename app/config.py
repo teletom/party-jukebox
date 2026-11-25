@@ -74,6 +74,34 @@ def _parse_bool(val: Any, default: bool = False) -> bool:
     return default
 
 
+def save_config_file(config_path: Path, updates: dict[str, Any]) -> bool:
+    """
+    Persist selected keys back into config.json atomically.
+    Returns False (non-fatal) when config.json is mounted read-only (e.g. Docker :ro).
+    """
+    try:
+        data: dict[str, Any] = dict(DEFAULT_CONFIG)
+        if config_path.exists():
+            with config_path.open("r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    data.update(loaded)
+        data.update(updates)
+        tmp_path = config_path.parent / f".tmp_{config_path.name}"
+        tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_path, config_path)
+        return True
+    except OSError:
+        return False
+
+
+def is_config_writable(config_path: Path) -> bool:
+    """Check whether config.json (or its parent directory) can be written."""
+    if config_path.exists():
+        return os.access(config_path, os.W_OK) and os.access(config_path.parent, os.W_OK)
+    return os.access(config_path.parent, os.W_OK)
+
+
 def load_config() -> AppConfig:
     """
     Load config.json with optional Docker/environment variable overrides:

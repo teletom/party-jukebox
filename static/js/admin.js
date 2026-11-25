@@ -86,6 +86,26 @@
     tePreviewCard: document.getElementById("te-preview-card"),
     tePreviewMeta: document.getElementById("te-preview-meta"),
     tePreviewBtn: document.getElementById("te-preview-btn"),
+    // System-Config Controls
+    cfgStorageBadge: document.getElementById("cfg-storage-badge"),
+    cfgMusicDir: document.getElementById("cfg-music-dir"),
+    cfgMusicStatus: document.getElementById("cfg-music-status"),
+    cfgBrowseBtn: document.getElementById("cfg-browse-btn"),
+    cfgDirBrowser: document.getElementById("cfg-dir-browser"),
+    cfgDirCurrent: document.getElementById("cfg-dir-current"),
+    cfgDirMeta: document.getElementById("cfg-dir-meta"),
+    cfgDirUpBtn: document.getElementById("cfg-dir-up-btn"),
+    cfgDirSelectBtn: document.getElementById("cfg-dir-select-btn"),
+    cfgDirCloseBtn: document.getElementById("cfg-dir-close-btn"),
+    cfgDirList: document.getElementById("cfg-dir-list"),
+    cfgRescanCheck: document.getElementById("cfg-rescan-check"),
+    cfgPublicUrl: document.getElementById("cfg-public-url"),
+    cfgEffectiveUrl: document.getElementById("cfg-effective-url"),
+    cfgAdminPin: document.getElementById("cfg-admin-pin"),
+    cfgDbPath: document.getElementById("cfg-db-path"),
+    cfgCoversDir: document.getElementById("cfg-covers-dir"),
+    cfgConfigPath: document.getElementById("cfg-config-path"),
+    cfgSaveBtn: document.getElementById("cfg-save-btn"),
   };
 
   let editingThemeId = null; // null = brand new theme
@@ -579,8 +599,150 @@
     els.scanInfo.textContent = text;
   }
 
+  // ------------------------------------------------------------------
+  // System-Config & Directory Browser
+  // ------------------------------------------------------------------
+  let browseCurrentPath = "";
+  let browseParentPath = null;
+
+  function renderSystemConfig(sysCfg) {
+    if (!sysCfg) return;
+    els.cfgMusicDir.value = sysCfg.music_dir || "";
+    els.cfgPublicUrl.value = sysCfg.public_base_url || "";
+    els.cfgEffectiveUrl.textContent = sysCfg.effective_guest_url || "—";
+    els.cfgDbPath.textContent = sysCfg.db_path || "—";
+    els.cfgCoversDir.textContent = sysCfg.covers_dir || "—";
+    els.cfgConfigPath.textContent = sysCfg.config_path || "—";
+
+    const envNotes = [];
+    if (sysCfg.env_overrides && sysCfg.env_overrides.music_dir) envNotes.push("JUKEBOX_MUSIC_DIR");
+    if (sysCfg.env_overrides && sysCfg.env_overrides.public_base_url) envNotes.push("JUKEBOX_PUBLIC_URL");
+    if (sysCfg.env_overrides && sysCfg.env_overrides.admin_pin) envNotes.push("JUKEBOX_ADMIN_PIN");
+
+    if (sysCfg.music_dir_exists) {
+      els.cfgMusicStatus.textContent = "Ordner gefunden und lesbar.";
+      els.cfgMusicStatus.style.color = "var(--success-color)";
+    } else {
+      els.cfgMusicStatus.textContent = "Warnung: Ordner existiert aktuell nicht!";
+      els.cfgMusicStatus.style.color = "var(--danger-color)";
+    }
+
+    if (sysCfg.config_writable) {
+      els.cfgStorageBadge.textContent = envNotes.length
+        ? `config.json + DB (ENV aktiv: ${envNotes.join(", ")})`
+        : "Speichert in config.json + DB";
+      els.cfgStorageBadge.className = "badge badge-playing";
+    } else {
+      els.cfgStorageBadge.textContent = "config.json Read-Only – speichert in DB";
+      els.cfgStorageBadge.className = "badge badge-next";
+    }
+  }
+
+  async function openDirBrowser(targetPath = null) {
+    const query = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+    try {
+      const data = await apiFetch(`/api/admin/browse-dirs${query}`);
+      browseCurrentPath = data.current;
+      browseParentPath = data.parent;
+      els.cfgDirCurrent.textContent = data.current;
+      const metaParts = [`${data.dirs.length} Unterordner`, `${data.audio_files_here} Audiodateien direkt hier`];
+      if (data.has_basis) metaParts.push("_basis vorhanden ✓");
+      els.cfgDirMeta.textContent = metaParts.join(" • ");
+      els.cfgDirUpBtn.disabled = !browseParentPath;
+
+      if (data.dirs.length === 0) {
+        els.cfgDirList.innerHTML = `<div style="padding:10px;color:var(--text-muted);font-size:0.86rem;">Keine weiteren Unterordner vorhanden.</div>`;
+      } else {
+        els.cfgDirList.innerHTML = data.dirs.map((d) => `
+          <button type="button" class="dir-item" data-dir-path="${escapeHtml(d.path)}">
+            <span>📁 ${escapeHtml(d.name)}</span>
+            <span style="font-size:0.78rem;color:var(--text-muted);">Öffnen →</span>
+          </button>
+        `).join("");
+      }
+      els.cfgDirBrowser.classList.remove("hidden");
+    } catch (err) {
+      showToast(err.message || "Verzeichnis konnte nicht geladen werden.", "error");
+    }
+  }
+
+  els.cfgBrowseBtn.addEventListener("click", () => {
+    const startPath = els.cfgMusicDir.value.trim() || null;
+    openDirBrowser(startPath);
+  });
+
+  els.cfgDirUpBtn.addEventListener("click", () => {
+    if (browseParentPath) openDirBrowser(browseParentPath);
+  });
+
+  els.cfgDirSelectBtn.addEventListener("click", () => {
+    if (browseCurrentPath) {
+      els.cfgMusicDir.value = browseCurrentPath;
+      els.cfgDirBrowser.classList.add("hidden");
+      showToast(`Ordner gewählt: ${browseCurrentPath}`, "info");
+    }
+  });
+
+  els.cfgDirCloseBtn.addEventListener("click", () => {
+    els.cfgDirBrowser.classList.add("hidden");
+  });
+
+  els.cfgDirList.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-dir-path]");
+    if (item) openDirBrowser(item.dataset.dirPath);
+  });
+
+  els.cfgSaveBtn.addEventListener("click", async () => {
+    const payload = {
+      music_dir: els.cfgMusicDir.value.trim(),
+      public_base_url: els.cfgPublicUrl.value.trim(),
+      rescan_on_change: els.cfgRescanCheck.checked,
+    };
+    const newPin = els.cfgAdminPin.value.trim();
+    if (newPin) payload.admin_pin = newPin;
+
+    els.cfgSaveBtn.disabled = true;
+    els.cfgSaveBtn.textContent = "Speichere & prüfe…";
+    try {
+      const res = await apiFetch("/api/admin/system-config", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      renderSystemConfig(res.system_config);
+      els.cfgAdminPin.value = "";
+      els.cfgDirBrowser.classList.add("hidden");
+
+      if (res.stats) {
+        state.stats = res.stats;
+        renderScanInfo(res.rescan_result);
+      }
+      if (res.queue) {
+        state.queue = res.queue;
+        renderPlaybackAndSettings();
+        renderQueue();
+      }
+
+      const parts = ["System-Konfiguration gespeichert"];
+      if (res.rescan_result) {
+        parts.push(`Scan: ${res.stats.total_tracks} Songs (+${res.rescan_result.added} / -${res.rescan_result.removed})`);
+      }
+      if (res.pin_changed) parts.push("PIN aktualisiert");
+      if (res.public_url_changed) parts.push("QR-Code aktualisiert");
+      showToast(parts.join(" • "), "success", 4200);
+    } catch (err) {
+      showToast(err.message || "Speichern fehlgeschlagen.", "error", 4500);
+    } finally {
+      els.cfgSaveBtn.disabled = false;
+      els.cfgSaveBtn.textContent = "System-Konfiguration speichern";
+    }
+  });
+
   async function loadAll() {
-    const [st, th] = await Promise.all([apiFetch("/api/state"), apiFetch("/api/themes")]);
+    const [st, th, sys] = await Promise.all([
+      apiFetch("/api/state"),
+      apiFetch("/api/themes"),
+      apiFetch("/api/admin/system-config"),
+    ]);
     state.queue = st.queue;
     state.settings = st.settings;
     state.stats = st.stats;
@@ -589,6 +751,7 @@
     renderPlaybackAndSettings();
     renderQueue();
     renderThemes();
+    renderSystemConfig(sys.system_config);
     const initialTheme = state.themes.find((t) => t.id === (state.settings.active_theme || "default")) || state.themes[0];
     loadThemeIntoEditor(initialTheme || null);
     renderScanInfo(st.last_scan);

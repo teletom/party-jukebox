@@ -6,6 +6,7 @@ import hmac
 import io
 import json
 import logging
+import os
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -20,9 +21,9 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from app.audio_stream import build_audio_response, terminate_all_transcoders
-from app.config import AppConfig, get_guest_url, load_config
+from app.config import AppConfig, get_guest_url, is_config_writable, load_config, save_config_file
 from app.database import Database, QueueError
-from app.scanner import scan_music_library
+from app.scanner import ALL_AUDIO_EXTENSIONS, scan_music_library
 from app.theme_manager import (
     delete_custom_theme,
     delete_theme_background,
@@ -119,6 +120,13 @@ class VisualizerConfigRequest(BaseModel):
     show_hud: Optional[bool] = None
 
 
+class SystemConfigUpdateRequest(BaseModel):
+    music_dir: Optional[str] = Field(default=None, max_length=1024)
+    public_base_url: Optional[str] = Field(default=None, max_length=256)
+    admin_pin: Optional[str] = Field(default=None, max_length=64)
+    rescan_on_change: bool = True
+
+
 # ------------------------------------------------------------------
 # WebSocket Connection Manager
 # ------------------------------------------------------------------
@@ -192,6 +200,9 @@ class AdminAuth:
         self._secret = secrets.token_bytes(32)
         self._failed_attempts: dict[str, list[float]] = {}
 
+    def set_pin(self, pin: str) -> None:
+        self._pin = pin.strip()
+
     def verify_pin(self, pin: str, client_ip: str) -> bool:
         now = time.time()
         attempts = [ts for ts in self._failed_attempts.get(client_ip, []) if now - ts < 60.0]
@@ -250,6 +261,19 @@ def create_app(custom_config: Optional[AppConfig] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         db.init_db(config)
+        sys_overrides = db.get_system_config()
+        if not os.getenv("JUKEBOX_MUSIC_DIR") and isinstance(sys_overrides.get("music_dir"), str):
+            override_dir = Path(sys_overrides["music_dir"]).expanduser().resolve()
+            if override_dir.exists() and override_dir.is_dir():
+                config.music_dir = override_dir
+        if not os.getenv("JUKEBOX_PUBLIC_URL") and "public_base_url" in sys_overrides:
+            raw_url = sys_overrides.get("public_base_url")
+            config.public_base_url = str(raw_url).strip().rstrip("/") or None if raw_url else None
+        if not os.getenv("JUKEBOX_ADMIN_PIN") and isinstance(sys_overrides.get("admin_pin"), str):
+            saved_pin = sys_overrides["admin_pin"].strip()
+            if len(saved_pin) >= 4:
+                config.admin_pin = saved_pin
+                admin_auth.set_pin(saved_pin)
         logger.info("Starting initial incremental music scan on %s", config.music_dir)
         scan_res = await asyncio.to_thread(scan_music_library, config, db)
         last_scan_result.clear()
@@ -862,6 +886,167 @@ def create_app(custom_config: Optional[AppConfig] = None) -> FastAPI:
             )
             await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
         return {"result": res, "stats": stats, "queue": queue_snap}
+
+    # ------------------------------------------------------------------
+    # Admin System-Config & Directory Browser Endpoints
+    # ------------------------------------------------------------------
+    def _serialize_system_config(request: Request) -> dict[str, Any]:
+        return {
+            "music_dir": str(config.music_dir),
+            "music_dir_exists": config.music_dir.exists() and config.music_dir.is_dir(),
+            "public_base_url": config.public_base_url or "",
+            "effective_guest_url": get_guest_url(config, request.headers.get("host"), request.url.scheme),
+            "db_path": str(config.db_path),
+            "covers_dir": str(config.covers_dir),
+            "config_path": str(config.config_path),
+            "config_writable": is_config_writable(config.config_path),
+            "env_overrides": {
+                "music_dir": bool(os.getenv("JUKEBOX_MUSIC_DIR")),
+                "public_base_url": bool(os.getenv("JUKEBOX_PUBLIC_URL")),
+                "admin_pin": bool(os.getenv("JUKEBOX_ADMIN_PIN")),
+            },
+        }
+
+    @app.get("/api/admin/system-config", dependencies=[Depends(require_admin)])
+    async def admin_get_system_config(request: Request) -> dict[str, Any]:
+        return {"system_config": _serialize_system_config(request)}
+
+    @app.patch("/api/admin/system-config", dependencies=[Depends(require_admin)])
+    async def admin_update_system_config(body: SystemConfigUpdateRequest, request: Request) -> dict[str, Any]:
+        persisted_updates: dict[str, Any] = {}
+        music_dir_changed = False
+        public_url_changed = False
+        pin_changed = False
+
+        if body.music_dir is not None:
+            raw_dir = body.music_dir.strip()
+            if not raw_dir:
+                raise HTTPException(status_code=400, detail="Musikordner-Pfad darf nicht leer sein.")
+            candidate = Path(raw_dir).expanduser().resolve()
+            if not candidate.exists() or not candidate.is_dir():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Musikordner existiert nicht oder ist kein Verzeichnis: {candidate}",
+                )
+            if not os.access(candidate, os.R_OK | os.X_OK):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Keine Leseberechtigung für Musikordner: {candidate}",
+                )
+            if candidate != config.music_dir.resolve():
+                if body.rescan_on_change and scan_lock.locked():
+                    raise HTTPException(status_code=409, detail="Ein Musik-Scan läuft bereits.")
+                config.music_dir = candidate
+                music_dir_changed = True
+            persisted_updates["music_dir"] = str(candidate)
+
+        if body.public_base_url is not None:
+            raw_url = body.public_base_url.strip().rstrip("/")
+            if raw_url:
+                if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Öffentliche Basis-URL muss mit http:// oder https:// beginnen (oder leer für Auto-Erkennung).",
+                    )
+                new_url: Optional[str] = raw_url
+            else:
+                new_url = None
+            if new_url != config.public_base_url:
+                config.public_base_url = new_url
+                qr_cache.clear()
+                public_url_changed = True
+            persisted_updates["public_base_url"] = new_url
+
+        if body.admin_pin is not None and body.admin_pin.strip() != "":
+            new_pin = body.admin_pin.strip()
+            if len(new_pin) < 4:
+                raise HTTPException(status_code=400, detail="Die Admin-PIN muss mindestens 4 Zeichen lang sein.")
+            config.admin_pin = new_pin
+            admin_auth.set_pin(new_pin)
+            persisted_updates["admin_pin"] = new_pin
+            pin_changed = True
+
+        saved_to_file = False
+        if persisted_updates:
+            db.update_system_config(persisted_updates)
+            saved_to_file = save_config_file(config.config_path, persisted_updates)
+
+        if public_url_changed:
+            effective_url = get_guest_url(config, request.headers.get("host"), request.url.scheme)
+            await ws_manager.broadcast(
+                "SETTINGS_UPDATED",
+                {"settings": db.get_settings(), "guest_url": effective_url},
+            )
+
+        rescan_result: Optional[dict[str, Any]] = None
+        stats: Optional[dict[str, Any]] = None
+        queue_snap: Optional[dict[str, Any]] = None
+        if music_dir_changed and body.rescan_on_change:
+            async with scan_lock:
+                await ws_manager.broadcast("SCAN_STATUS", {"running": True})
+                rescan_result = await asyncio.to_thread(scan_music_library, config, db)
+                last_scan_result.clear()
+                last_scan_result.update(rescan_result)
+                async with queue_lock:
+                    db.ensure_playback_slots()
+                    queue_snap = db.get_queue_snapshot()
+                stats = db.get_library_stats()
+                await ws_manager.broadcast(
+                    "SCAN_STATUS",
+                    {"running": False, "result": rescan_result, "stats": stats},
+                )
+                await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+
+        return {
+            "system_config": _serialize_system_config(request),
+            "saved_to_file": saved_to_file,
+            "music_dir_changed": music_dir_changed,
+            "public_url_changed": public_url_changed,
+            "pin_changed": pin_changed,
+            "rescan_result": rescan_result,
+            "stats": stats,
+            "queue": queue_snap,
+        }
+
+    @app.get("/api/admin/browse-dirs", dependencies=[Depends(require_admin)])
+    async def admin_browse_dirs(path: Optional[str] = Query(default=None)) -> dict[str, Any]:
+        if path and path.strip():
+            target = Path(path.strip()).expanduser().resolve()
+        elif config.music_dir.exists() and config.music_dir.is_dir():
+            target = config.music_dir.resolve()
+        else:
+            target = Path.home().resolve()
+
+        while not (target.exists() and target.is_dir()) and target != target.parent:
+            target = target.parent
+
+        if not os.access(target, os.R_OK | os.X_OK):
+            raise HTTPException(status_code=403, detail=f"Kein Lesezugriff auf Verzeichnis: {target}")
+
+        dirs: list[dict[str, Any]] = []
+        audio_count = 0
+        try:
+            for entry in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if entry.is_dir() and os.access(entry, os.R_OK | os.X_OK):
+                        dirs.append({"name": entry.name, "path": str(entry)})
+                    elif entry.is_file() and entry.suffix.lower() in ALL_AUDIO_EXTENSIONS:
+                        audio_count += 1
+                except OSError:
+                    continue
+        except OSError as exc:
+            raise HTTPException(status_code=403, detail=f"Verzeichnis konnte nicht gelesen werden: {exc}") from exc
+
+        parent = str(target.parent) if target.parent != target else None
+        return {
+            "current": str(target),
+            "parent": parent,
+            "dirs": dirs,
+            "audio_files_here": audio_count,
+            "has_basis": (target / "_basis").is_dir(),
+        }
 
     # ------------------------------------------------------------------
     # WebSocket Endpoint

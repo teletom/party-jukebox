@@ -314,6 +314,78 @@
         </div>
         <div id="adm-queue-list" style="display:flex;flex-direction:column;gap:10px;max-height:420px;overflow-y:auto;"></div>
       </section>
+
+      <!-- System Configuration (Music Folder, QR URL, Admin PIN) -->
+      <section class="glass-card admin-card admin-card--full">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+          <div>
+            <h2 style="margin:0;">System-Konfiguration</h2>
+            <p style="margin:4px 0 0;color:var(--text-secondary);font-size:0.88rem;">
+              Musikordner, Gäste-QR-URL und Admin-PIN direkt im Betrieb anpassen – ohne manuellen Server-Neustart.
+            </p>
+          </div>
+          <span id="cfg-storage-badge" class="badge badge-muted">Lädt...</span>
+        </div>
+
+        <div class="sys-config-grid">
+          <!-- Left: Music Directory + Touch Folder Browser -->
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="editor-field">
+              <label for="cfg-music-dir">Musikordner-Pfad</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input id="cfg-music-dir" class="editor-input" style="flex:1;min-width:200px;" type="text" placeholder="/srv/musik">
+                <button id="cfg-browse-btn" class="btn btn-secondary" style="min-height:44px;padding:8px 14px;font-size:0.9rem;" type="button">Ordner wählen…</button>
+              </div>
+              <span id="cfg-music-status" style="font-size:0.8rem;color:var(--text-muted);"></span>
+            </div>
+
+            <!-- Inline Directory Browser -->
+            <div id="cfg-dir-browser" class="dir-browser hidden">
+              <div class="dir-browser-header">
+                <div style="min-width:0;flex:1;">
+                  <div id="cfg-dir-current" class="dir-browser-path">/</div>
+                  <div id="cfg-dir-meta" style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;"></div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button id="cfg-dir-up-btn" class="btn btn-secondary" style="padding:6px 12px;font-size:0.85rem;" type="button">↑ Hoch</button>
+                  <button id="cfg-dir-select-btn" class="btn btn-primary" style="padding:6px 12px;font-size:0.85rem;" type="button">Diesen Ordner nehmen</button>
+                  <button id="cfg-dir-close-btn" class="btn btn-secondary" style="padding:6px 10px;font-size:0.85rem;" type="button">✕</button>
+                </div>
+              </div>
+              <div id="cfg-dir-list" class="dir-browser-list"></div>
+            </div>
+
+            <div class="setting-field">
+              <label for="cfg-rescan-check">Musikordner bei Änderung sofort neu scannen</label>
+              <input id="cfg-rescan-check" type="checkbox" checked style="width:22px;height:22px;accent-color:var(--accent-color);">
+            </div>
+          </div>
+
+          <!-- Right: QR Base URL, Admin PIN & Diagnostics -->
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="editor-field">
+              <label for="cfg-public-url">Öffentliche Basis-URL für QR-Code (optional)</label>
+              <input id="cfg-public-url" class="editor-input" type="text" placeholder="Leer lassen = automatische LAN-IP (z. B. http://192.168.1.50:8000)">
+              <span style="font-size:0.8rem;color:var(--text-muted);">Aktive Gäste-URL: <strong id="cfg-effective-url">—</strong></span>
+            </div>
+
+            <div class="editor-field">
+              <label for="cfg-admin-pin">Neue Admin-PIN (optional, mind. 4 Zeichen)</label>
+              <input id="cfg-admin-pin" class="editor-input" type="password" autocomplete="new-password" placeholder="Leer lassen, um aktuelle PIN zu behalten">
+            </div>
+
+            <div class="sys-meta-list">
+              <div class="sys-meta-row"><span>Datenbank:</span><code id="cfg-db-path">—</code></div>
+              <div class="sys-meta-row"><span>Cover-Cache:</span><code id="cfg-covers-dir">—</code></div>
+              <div class="sys-meta-row"><span>Konfigurationsdatei:</span><code id="cfg-config-path">—</code></div>
+            </div>
+
+            <div class="control-row">
+              <button id="cfg-save-btn" class="btn btn-primary" type="button">System-Konfiguration speichern</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 

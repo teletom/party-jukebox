@@ -582,6 +582,13 @@
         showToast(`Theme gewechselt: ${state.theme.name}`, "info");
       } else if (type === "SETTINGS_UPDATED") {
         applySettings(payload.settings);
+        if (payload.guest_url) {
+          els.qrUrl.textContent = payload.guest_url.replace(/^https?:\/\//, "");
+          const qrSrc = `/api/qr.png?t=${Date.now()}`;
+          els.qrImg.src = qrSrc;
+          const hudQr = document.getElementById("viz-hud-qr");
+          if (hudQr) hudQr.src = qrSrc;
+        }
         renderTracks(false);
       } else if (type === "ADMIN_COMMAND") {
         const cmd = payload.command;
