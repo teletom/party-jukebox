@@ -1,0 +1,20 @@
+{
+  "id": "apres-ski",
+  "name": "Après-Ski",
+  "party_title": "APRÈS-SKI HÜTTE",
+  "subtitle": "Piste runter, Boxen aufdrehen!",
+  "enqueue_label": "+ Hüttenhit",
+  "upvote_label": "+1",
+  "effect": "snow",
+  "font_style": "sans",
+  "bg_mode": "gradient",
+  "bg_primary": "#0b1529",
+  "bg_secondary": "#1c2940",
+  "accent_color": "#f97316",
+  "accent_secondary": "#38bdf8",
+  "text_primary": "#f8fafc",
+  "text_secondary": "#e0f2fe",
+  "gradient_angle": 155,
+  "bg_overlay_opacity": 0.58,
+  "border_radius": 16
+}

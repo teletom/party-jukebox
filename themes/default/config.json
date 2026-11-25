@@ -1,0 +1,20 @@
+{
+  "id": "default",
+  "name": "Party Neon",
+  "party_title": "PARTY JUKEBOX",
+  "subtitle": "Wünsch dir deinen nächsten Hit!",
+  "enqueue_label": "+ Einreihen",
+  "upvote_label": "+1",
+  "effect": "sparkles",
+  "font_style": "sans",
+  "bg_mode": "gradient",
+  "bg_primary": "#0b1020",
+  "bg_secondary": "#121a30",
+  "accent_color": "#6366f1",
+  "accent_secondary": "#ec4899",
+  "text_primary": "#f8fafc",
+  "text_secondary": "#cbd5e1",
+  "gradient_angle": 145,
+  "bg_overlay_opacity": 0.58,
+  "border_radius": 16
+}

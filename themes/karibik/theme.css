@@ -1,0 +1,22 @@
+:root {
+  --bg-primary: #062129;
+  --bg-secondary: #0a313c;
+  --bg-card: rgba(11, 51, 63, 0.88);
+  --bg-elevated: rgba(16, 72, 87, 0.92);
+  --bg-gradient: radial-gradient(circle at 18% 12%, rgba(20, 184, 166, 0.34), transparent 45%),
+                 radial-gradient(circle at 88% 82%, rgba(251, 113, 133, 0.28), transparent 48%),
+                 linear-gradient(155deg, #041d26 0%, #093744 50%, #1b2236 100%);
+  --border-color: rgba(45, 212, 191, 0.28);
+  --accent-color: #14b8a6;
+  --accent-secondary: #fb7185;
+  --accent-glow: rgba(20, 184, 166, 0.45);
+  --text-primary: #f0fdfa;
+  --text-secondary: #99f6e4;
+  --text-muted: #7dd3fc;
+  --success-color: #2dd4bf;
+  --warning-color: #fbbf24;
+  --danger-color: #fb7185;
+  --border-radius: 20px;
+  --font-family: system-ui, -apple-system, "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
+  --particle-color: rgba(153, 246, 228, 0.35);
+}

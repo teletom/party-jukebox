@@ -1,0 +1,15 @@
+{
+  "music_dir": "./music_test",
+  "db_path": "./jukebox.db",
+  "covers_dir": "./static/covers",
+  "admin_pin": "1234",
+  "crossfade_seconds": 6,
+  "cooldown_minutes": 90,
+  "max_requests_per_session": 3,
+  "kiosk_rate_limit": false,
+  "active_theme": "default",
+  "requests_paused": false,
+  "public_base_url": null,
+  "host": "0.0.0.0",
+  "port": 8000
+}

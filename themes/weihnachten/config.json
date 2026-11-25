@@ -1,0 +1,20 @@
+{
+  "id": "weihnachten",
+  "name": "Weihnachten",
+  "party_title": "XMAS JUKEBOX",
+  "subtitle": "Festliche Hits & Winterklassiker",
+  "enqueue_label": "+ Wünschen",
+  "upvote_label": "+1",
+  "effect": "snow",
+  "font_style": "serif",
+  "bg_mode": "gradient",
+  "bg_primary": "#1b0c10",
+  "bg_secondary": "#102418",
+  "accent_color": "#dc2626",
+  "accent_secondary": "#f59e0b",
+  "text_primary": "#fefce8",
+  "text_secondary": "#fde68a",
+  "gradient_angle": 150,
+  "bg_overlay_opacity": 0.58,
+  "border_radius": 18
+}

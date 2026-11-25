@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>{{ theme.party_title }} – Kiosk</title>
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link id="theme-stylesheet" rel="stylesheet" href="{{ theme.css_url }}">
+</head>
+<body class="kiosk-mode">
+  <div id="particle-layer" aria-hidden="true"></div>
+  <div id="toast-container" aria-live="polite"></div>
+
+  <!-- Audio Unlock Overlay (Browser Autoplay Policy Fallback) -->
+  <div id="unlock-overlay" class="overlay-backdrop hidden">
+    <div class="glass-card overlay-card">
+      <div class="brand-logo-wrap" style="margin:0 auto;width:82px;height:82px;">
+        <svg class="logo-icon" style="width:44px;height:44px;" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M8 5v14l11-7z"/>
+        </svg>
+      </div>
+      <h2 style="margin:0;font-size:1.8rem;">Audio aktivieren</h2>
+      <p style="margin:0;color:var(--text-secondary);font-size:1.05rem;">
+        Einmal antippen, um die Dual-Deck Web-Audio-Engine der Party-Jukebox zu starten.
+      </p>
+      <button id="unlock-btn" class="btn btn-primary" style="min-height:68px;font-size:1.25rem;">
+        Party starten
+      </button>
+    </div>
+  </div>
+
+  <!-- Hidden Admin PIN Modal (5s Long-Press on Logo) -->
+  <div id="pin-overlay" class="overlay-backdrop hidden">
+    <div class="glass-card overlay-card">
+      <h2 style="margin:0;font-size:1.5rem;">Admin-Zugang</h2>
+      <div id="pin-dots" class="pin-dots"></div>
+      <div id="pin-error" style="min-height:22px;color:var(--danger-color);font-weight:700;"></div>
+      <div id="pin-keypad" class="pin-keypad">
+        <button class="pin-key" data-pin="1">1</button>
+        <button class="pin-key" data-pin="2">2</button>
+        <button class="pin-key" data-pin="3">3</button>
+        <button class="pin-key" data-pin="4">4</button>
+        <button class="pin-key" data-pin="5">5</button>
+        <button class="pin-key" data-pin="6">6</button>
+        <button class="pin-key" data-pin="7">7</button>
+        <button class="pin-key" data-pin="8">8</button>
+        <button class="pin-key" data-pin="9">9</button>
+        <button class="pin-key" data-pin="BACK">⌫</button>
+        <button class="pin-key" data-pin="0">0</button>
+        <button class="pin-key btn-primary" data-pin="OK">OK</button>
+      </div>
+      <button id="pin-cancel" class="btn btn-secondary" style="min-height:54px;">Abbrechen</button>
+    </div>
+  </div>
+
+  <!-- Full-Screen Audio Visualizer Overlay (Landscape / Portrait) -->
+  <div id="viz-overlay" class="viz-overlay hidden">
+    <div id="viz-stage" class="viz-stage viz-stage--landscape">
+      <canvas id="viz-canvas"></canvas>
+
+      <div id="viz-controls" class="viz-controls">
+        <button id="viz-btn-mode" class="viz-ctrl-btn" type="button">Visual: Tunnel</button>
+        <button id="viz-btn-logo" class="viz-ctrl-btn" type="button">Logo: Bounce</button>
+        <button id="viz-btn-orient" class="viz-ctrl-btn" type="button">Querformat</button>
+        <button id="viz-btn-hud" class="viz-ctrl-btn" type="button">HUD: An</button>
+        <button id="viz-btn-fs" class="viz-ctrl-btn" type="button">Vollbild</button>
+        <button id="viz-btn-close" class="viz-ctrl-btn viz-ctrl-btn--close" type="button">✕ Zurück</button>
+      </div>
+
+      <div id="viz-hud" class="viz-hud">
+        <img id="viz-hud-cover" class="viz-hud-cover" alt="">
+        <div class="viz-hud-info">
+          <div id="viz-hud-title" class="viz-hud-title">Lädt...</div>
+          <div id="viz-hud-artist" class="viz-hud-artist"></div>
+          <div class="progress-bar-bg" style="height:6px;margin-top:2px;">
+            <div id="viz-hud-progress" class="progress-bar-fill"></div>
+          </div>
+        </div>
+        <img id="viz-hud-qr" class="viz-hud-qr" src="/api/qr.png" alt="QR">
+      </div>
+    </div>
+  </div>
+
+  <main class="kiosk-shell">
+    <!-- LEFT PANE (~60%): Header, Search, Categories, Song List & Touch Keyboard -->
+    <section class="kiosk-left">
+      <header class="glass-card kiosk-header">
+        <div id="brand-trigger" class="brand-trigger" title="5 Sek. gedrückt halten für Admin">
+          <div class="brand-logo-wrap">
+            <img id="brand-logo-img" class="brand-logo-img {% if not theme.logo_url %}hidden{% endif %}" {% if theme.logo_url %}src="{{ theme.logo_url }}"{% endif %} alt="Logo">
+            <svg id="brand-logo-fallback" class="logo-icon {% if theme.logo_url %}hidden{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/>
+              <circle cx="12" cy="12" r="2.5" fill="currentColor"/>
+              <path d="M12 3v3M12 18v3"/>
+            </svg>
+            <svg id="longpress-ring" class="longpress-ring" viewBox="0 0 70 70">
+              <circle id="longpress-circle" cx="35" cy="35" r="32"/>
+            </svg>
+          </div>
+          <div>
+            <h1 id="party-title" class="brand-title">{{ theme.party_title }}</h1>
+            <p id="party-subtitle" class="brand-subtitle">{{ theme.subtitle }}</p>
+          </div>
+        </div>
+        <div class="header-meta">
+          <button id="viz-open-btn" class="btn btn-secondary" style="min-height:46px;padding:8px 14px;font-size:0.9rem;" type="button" title="Vollbild-Visualisierung starten">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M4 18V8M9 18V4M14 18v-7M19 18v-4"/>
+            </svg>
+            <span>Visuals</span>
+          </button>
+          <span id="track-count" class="badge badge-muted">0 Songs</span>
+          <span id="ws-dot" class="ws-dot" title="Live-Verbindung"></span>
+        </div>
+      </header>
+
+      <div id="paused-banner" class="status-banner hidden">
+        Wunsch-Pause aktiv – Musik läuft weiter, neue Wünsche sind kurz pausiert.
+      </div>
+      <div id="secondary-banner" class="status-banner hidden">
+        Zweiter Kiosk-Tab erkannt – Audio ist hier stummgeschaltet (Master-Kiosk aktiv).
+      </div>
+
+      <div class="search-row">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input id="search-input" class="search-input" type="text" placeholder="Song, Interpret oder Album suchen..." autocomplete="off">
+          <button id="search-clear" class="search-clear-btn" type="button" aria-label="Suche leeren">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+        <button id="kbd-toggle" class="kbd-toggle-btn" type="button" aria-label="Tastatur ein-/ausblenden">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2"/>
+            <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/>
+          </svg>
+          <span>Tastatur</span>
+        </button>
+      </div>
+
+      <nav id="category-bar" class="category-bar" aria-label="Kategorien"></nav>
+
+      <div id="track-list" class="track-list-wrap"></div>
+
+      <div id="touch-keyboard" class="glass-card touch-keyboard hidden" aria-label="Touch-Tastatur"></div>
+    </section>
+
+    <!-- RIGHT PANE (~40%): Now Playing, Visualizer, QR Code & Queue -->
+    <aside class="kiosk-right">
+      <section class="glass-card now-playing-card">
+        <div class="np-top">
+          <img id="np-cover" class="np-cover" alt="Aktuelles Cover">
+          <div class="np-details">
+            <div class="np-label">
+              <span>●</span>
+              <span>Läuft gerade</span>
+            </div>
+            <h2 id="np-title" class="np-title">Lädt...</h2>
+            <p id="np-artist" class="np-artist"></p>
+          </div>
+          <div class="np-qr-box">
+            <img id="qr-img" src="/api/qr.png" alt="QR-Code für Gäste">
+            <div class="np-qr-caption">Handy-Remote</div>
+            <div id="qr-url" style="font-size:0.62rem;color:#475569;word-break:break-all;"></div>
+          </div>
+        </div>
+
+        <canvas id="np-visualizer" class="visualizer-canvas"></canvas>
+
+        <div class="progress-wrap">
+          <div class="progress-bar-bg">
+            <div id="np-progress-fill" class="progress-bar-fill"></div>
+          </div>
+          <div class="progress-times">
+            <span id="np-current-time">0:00</span>
+            <span id="np-total-time">0:00</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="glass-card queue-card">
+        <div class="queue-header">
+          <h2>Kommende Warteschlange</h2>
+          <span id="queue-count" class="badge badge-accent">0</span>
+        </div>
+        <div id="queue-list" class="queue-list"></div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/js/common.js"></script>
+  <script src="/static/js/audio-engine.js"></script>
+  <script src="/static/js/visualizer.js"></script>
+  <script src="/static/js/kiosk.js"></script>
+</body>
+</html>

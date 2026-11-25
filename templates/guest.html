@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ theme.party_title }} – Gäste-Remote</title>
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link id="theme-stylesheet" rel="stylesheet" href="{{ theme.css_url }}">
+</head>
+<body>
+  <div id="particle-layer" aria-hidden="true"></div>
+  <div id="toast-container" aria-live="polite"></div>
+
+  <main class="guest-shell">
+    <header class="glass-card guest-header">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+        <img id="brand-logo-img" class="{% if not theme.logo_url %}hidden{% endif %}" {% if theme.logo_url %}src="{{ theme.logo_url }}"{% endif %} alt="Logo" style="width:40px;height:40px;object-fit:contain;border-radius:10px;flex-shrink:0;">
+        <div style="min-width:0;">
+          <h1 id="party-title" style="margin:0;font-size:1.25rem;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{{ theme.party_title }}</h1>
+          <div id="party-subtitle" style="font-size:0.8rem;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{{ theme.subtitle }}</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span id="quota-badge" class="badge badge-accent">0 / 3 Wünsche</span>
+        <span id="ws-dot" class="ws-dot" title="Live-Verbindung"></span>
+      </div>
+    </header>
+
+    <div id="paused-banner" class="status-banner hidden">
+      Wunsch-Pause ist aktiv – bald geht's weiter!
+    </div>
+
+    <section class="glass-card guest-np">
+      <div class="guest-np-row">
+        <img id="np-cover" class="guest-np-cover" alt="Cover">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:0.72rem;font-weight:800;text-transform:uppercase;color:var(--accent-secondary);letter-spacing:0.06em;">
+            ● Läuft gerade
+          </div>
+          <div id="np-title" style="font-size:1.08rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Lädt...</div>
+          <div id="np-artist" style="font-size:0.88rem;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+        </div>
+        <div id="np-time" style="font-size:0.8rem;font-weight:700;color:var(--text-muted);font-variant-numeric:tabular-nums;">0:00 / 0:00</div>
+      </div>
+      <div class="progress-bar-bg" style="height:6px;">
+        <div id="np-progress-fill" class="progress-bar-fill"></div>
+      </div>
+    </section>
+
+    <nav class="glass-card guest-tabs">
+      <button id="tab-browse" class="guest-tab-btn active" type="button">Musik suchen</button>
+      <button id="tab-queue" class="guest-tab-btn" type="button">Warteschlange (0)</button>
+    </nav>
+
+    <section id="pane-browse" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="search-input-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="m20 20-3.5-3.5"/>
+        </svg>
+        <input id="search-input" class="search-input" type="search" placeholder="Song oder Interpret suchen..." autocomplete="off">
+        <button id="search-clear" class="search-clear-btn" type="button" aria-label="Suche leeren">✕</button>
+      </div>
+
+      <div id="category-bar" class="category-bar"></div>
+      <div id="track-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </section>
+
+    <section id="pane-queue" style="display:none;flex-direction:column;gap:10px;">
+      <div id="queue-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </section>
+  </main>
+
+  <script src="/static/js/common.js"></script>
+  <script src="/static/js/guest.js"></script>
+</body>
+</html>

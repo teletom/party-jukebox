@@ -1,0 +1,20 @@
+{
+  "id": "karibik",
+  "name": "Karibik",
+  "party_title": "KARIBIK BEACH",
+  "subtitle": "Summer Vibes, Cocktails & Sonnenschein",
+  "enqueue_label": "+ Auflegen",
+  "upvote_label": "+1",
+  "effect": "bubbles",
+  "font_style": "sans",
+  "bg_mode": "gradient",
+  "bg_primary": "#041d26",
+  "bg_secondary": "#093744",
+  "accent_color": "#14b8a6",
+  "accent_secondary": "#fb7185",
+  "text_primary": "#f0fdfa",
+  "text_secondary": "#99f6e4",
+  "gradient_angle": 155,
+  "bg_overlay_opacity": 0.55,
+  "border_radius": 20
+}

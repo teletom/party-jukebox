@@ -1,0 +1,20 @@
+{
+  "id": "geburtstag",
+  "name": "Geburtstag",
+  "party_title": "BIRTHDAY PARTY",
+  "subtitle": "Hoch sollst du leben – her mit den Party-Hits!",
+  "enqueue_label": "+ Feiern",
+  "upvote_label": "+1",
+  "effect": "confetti",
+  "font_style": "display",
+  "bg_mode": "gradient",
+  "bg_primary": "#160926",
+  "bg_secondary": "#2a1147",
+  "accent_color": "#e879f9",
+  "accent_secondary": "#facc15",
+  "text_primary": "#fdf4ff",
+  "text_secondary": "#f5d0fe",
+  "gradient_angle": 145,
+  "bg_overlay_opacity": 0.55,
+  "border_radius": 20
+}

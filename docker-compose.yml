@@ -1,0 +1,27 @@
+services:
+  jukebox:
+    build: .
+    container_name: party-jukebox
+    restart: unless-stopped
+    # Auf Ubuntu-Linux empfohlen: Container nutzt direkt die LAN-IP des Hosts,
+    # sodass der QR-Code automatisch die echte WLAN-IP fuer Gaeste anzeigt.
+    network_mode: host
+    # Alternative ohne host-networking (z. B. Docker Desktop):
+    # ports:
+    #   - "8000:8000"
+    environment:
+      JUKEBOX_MUSIC_DIR: /music
+      JUKEBOX_DATA_DIR: /data
+      JUKEBOX_HOST: 0.0.0.0
+      JUKEBOX_PORT: "8000"
+      # Optional: feste URL fuer den QR-Code setzen (besonders im Bridge-Modus)
+      # JUKEBOX_PUBLIC_URL: "http://192.168.1.50:8000"
+      # Optional: Admin-PIN ueberschreiben (Standard aus config.json: 1234)
+      # JUKEBOX_ADMIN_PIN: "1234"
+    volumes:
+      # Musikordner sicher als Read-Only mounten (fuer Produktivbetrieb Pfad anpassen)
+      - ./music_test:/music:ro
+      # Persistente SQLite-Datenbank & gecachte Cover-Thumbnails
+      - ./data:/data
+      # Optionale eigene Konfiguration
+      - ./config.json:/app/config.json:ro

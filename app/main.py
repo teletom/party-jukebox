@@ -1,0 +1,909 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import io
+import json
+import logging
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+import qrcode
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+
+from app.audio_stream import build_audio_response, terminate_all_transcoders
+from app.config import AppConfig, get_guest_url, load_config
+from app.database import Database, QueueError
+from app.scanner import scan_music_library
+from app.theme_manager import (
+    delete_custom_theme,
+    delete_theme_background,
+    delete_theme_logo,
+    list_available_themes,
+    load_theme_config,
+    resolve_theme_file,
+    sanitize_slug,
+    save_theme,
+    save_theme_background,
+    save_theme_logo,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("jukebox.main")
+
+
+# ------------------------------------------------------------------
+# Request Schemas
+# ------------------------------------------------------------------
+class EnqueueRequest(BaseModel):
+    track_id: int
+    source: Literal["guest", "kiosk"] = "guest"
+
+
+class UpvoteRequest(BaseModel):
+    source: Literal["guest", "kiosk"] = "guest"
+
+
+class AdvanceRequest(BaseModel):
+    finished_queue_id: Optional[int] = None
+    reason: Literal["played", "error"] = "played"
+
+
+class SyncStartRequest(BaseModel):
+    queue_id: int
+
+
+class AdminLoginRequest(BaseModel):
+    pin: str = Field(..., min_length=1, max_length=64)
+
+
+class PausePlaybackRequest(BaseModel):
+    paused: bool
+
+
+class VolumeRequest(BaseModel):
+    volume: float = Field(..., ge=0.0, le=1.0)
+
+
+class ClearQueueRequest(BaseModel):
+    keep_playing: bool = True
+
+
+class SettingsUpdateRequest(BaseModel):
+    active_theme: Optional[str] = None
+    cooldown_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
+    crossfade_seconds: Optional[int] = Field(default=None, ge=0, le=30)
+    requests_paused: Optional[bool] = None
+    max_requests_per_session: Optional[int] = Field(default=None, ge=1, le=50)
+    kiosk_rate_limit: Optional[bool] = None
+
+
+class ThemeSaveRequest(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=48)
+    party_title: str = Field(default="PARTY JUKEBOX", min_length=1, max_length=60)
+    subtitle: str = Field(default="", max_length=100)
+    enqueue_label: str = Field(default="+ Einreihen", min_length=1, max_length=24)
+    upvote_label: str = Field(default="+1", min_length=1, max_length=12)
+    effect: Literal["none", "sparkles", "snow", "confetti", "bubbles"] = "none"
+    font_style: Literal["sans", "serif", "display"] = "sans"
+    bg_mode: Literal["gradient", "solid", "image"] = "gradient"
+    bg_primary: str = "#0b1020"
+    bg_secondary: str = "#121a30"
+    accent_color: str = "#6366f1"
+    accent_secondary: str = "#ec4899"
+    text_primary: str = "#f8fafc"
+    text_secondary: str = "#cbd5e1"
+    gradient_angle: int = Field(default=145, ge=0, le=360)
+    bg_overlay_opacity: float = Field(default=0.58, ge=0.0, le=0.92)
+    border_radius: int = Field(default=16, ge=4, le=32)
+    activate: bool = False
+
+
+class VisualizerConfigRequest(BaseModel):
+    active: Optional[bool] = None
+    mode: Optional[Literal["spectrum-tunnel", "radial-bars", "aurora-waves", "kaleidoscope"]] = None
+    orientation: Optional[Literal["landscape", "portrait", "portrait-ccw"]] = None
+    logo_motion: Optional[Literal["bounce", "orbit", "center-pulse"]] = None
+    show_hud: Optional[bool] = None
+
+
+# ------------------------------------------------------------------
+# WebSocket Connection Manager
+# ------------------------------------------------------------------
+class ConnectionManager:
+    def __init__(self) -> None:
+        self._connections: dict[WebSocket, str] = {}
+        self._kiosk_master: Optional[WebSocket] = None
+        self._lock = asyncio.Lock()
+
+    async def connect(self, ws: WebSocket, role: str) -> bool:
+        await ws.accept()
+        is_master = False
+        async with self._lock:
+            self._connections[ws] = role
+            if role == "kiosk" and self._kiosk_master is None:
+                self._kiosk_master = ws
+                is_master = True
+        return is_master
+
+    async def disconnect(self, ws: WebSocket) -> Optional[WebSocket]:
+        promoted_kiosk: Optional[WebSocket] = None
+        async with self._lock:
+            self._connections.pop(ws, None)
+            if self._kiosk_master is ws:
+                self._kiosk_master = None
+                for candidate, role in self._connections.items():
+                    if role == "kiosk":
+                        self._kiosk_master = candidate
+                        promoted_kiosk = candidate
+                        break
+        return promoted_kiosk
+
+    async def send_personal(self, ws: WebSocket, event_type: str, payload: dict[str, Any]) -> None:
+        msg = json.dumps({"type": event_type, "payload": payload, "server_ts": time.time()})
+        try:
+            await ws.send_text(msg)
+        except Exception:
+            await self.disconnect(ws)
+
+    async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
+        msg = json.dumps({"type": event_type, "payload": payload, "server_ts": time.time()})
+        async with self._lock:
+            targets = list(self._connections.keys())
+        stale: list[WebSocket] = []
+        for ws in targets:
+            try:
+                await ws.send_text(msg)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            await self.disconnect(ws)
+
+    @property
+    def client_counts(self) -> dict[str, int]:
+        counts = {"total": len(self._connections), "kiosk": 0, "guest": 0, "admin": 0}
+        for role in self._connections.values():
+            if role in counts:
+                counts[role] += 1
+        return counts
+
+
+# ------------------------------------------------------------------
+# Admin Auth Helper (HMAC Cookie + Brute-Force Throttle)
+# ------------------------------------------------------------------
+class AdminAuth:
+    COOKIE_NAME = "jukebox_admin"
+    TOKEN_TTL = 12 * 3600
+
+    def __init__(self, pin: str) -> None:
+        self._pin = pin
+        self._secret = secrets.token_bytes(32)
+        self._failed_attempts: dict[str, list[float]] = {}
+
+    def verify_pin(self, pin: str, client_ip: str) -> bool:
+        now = time.time()
+        attempts = [ts for ts in self._failed_attempts.get(client_ip, []) if now - ts < 60.0]
+        if len(attempts) >= 5:
+            raise HTTPException(
+                status_code=429,
+                detail="Zu viele Fehlversuche. Bitte 1 Minute warten.",
+            )
+
+        if hmac.compare_digest(pin.strip(), self._pin):
+            self._failed_attempts.pop(client_ip, None)
+            return True
+
+        attempts.append(now)
+        self._failed_attempts[client_ip] = attempts
+        return False
+
+    def create_token(self) -> str:
+        issued = str(int(time.time()))
+        nonce = secrets.token_hex(8)
+        body = f"{issued}.{nonce}"
+        sig = hmac.new(self._secret, body.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{body}.{sig}"
+
+    def is_valid_token(self, token: Optional[str]) -> bool:
+        if not token:
+            return False
+        parts = token.split(".")
+        if len(parts) != 3:
+            return False
+        issued_str, nonce, sig = parts
+        try:
+            issued = int(issued_str)
+        except ValueError:
+            return False
+        if time.time() - issued > self.TOKEN_TTL:
+            return False
+        body = f"{issued_str}.{nonce}"
+        expected = hmac.new(self._secret, body.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, expected)
+
+
+# ------------------------------------------------------------------
+# App Factory
+# ------------------------------------------------------------------
+def create_app(custom_config: Optional[AppConfig] = None) -> FastAPI:
+    config = custom_config or load_config()
+    db = Database(config.db_path)
+    ws_manager = ConnectionManager()
+    admin_auth = AdminAuth(config.admin_pin)
+    queue_lock = asyncio.Lock()
+    scan_lock = asyncio.Lock()
+    qr_cache: dict[str, bytes] = {}
+    last_scan_result: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        db.init_db(config)
+        logger.info("Starting initial incremental music scan on %s", config.music_dir)
+        scan_res = await asyncio.to_thread(scan_music_library, config, db)
+        last_scan_result.clear()
+        last_scan_result.update(scan_res)
+        async with queue_lock:
+            db.ensure_playback_slots()
+        yield
+        logger.info("Shutting down Party-Jukebox, terminating active ffmpeg streams...")
+        await terminate_all_transcoders()
+
+    app = FastAPI(title="Lokale Party-Jukebox", version="1.0.0", lifespan=lifespan)
+
+    # Expose internals for tests / inspection
+    app.state.config = config
+    app.state.db = db
+    app.state.ws_manager = ws_manager
+    app.state.last_scan_result = last_scan_result
+
+    # Ensure mount directories exist
+    config.static_dir.mkdir(parents=True, exist_ok=True)
+    config.covers_dir.mkdir(parents=True, exist_ok=True)
+    config.themes_dir.mkdir(parents=True, exist_ok=True)
+    config.custom_themes_dir.mkdir(parents=True, exist_ok=True)
+    config.templates_dir.mkdir(parents=True, exist_ok=True)
+
+    app.mount("/covers", StaticFiles(directory=str(config.covers_dir)), name="covers")
+    app.mount("/static", StaticFiles(directory=str(config.static_dir)), name="static")
+
+    @app.get("/themes/{theme_id}/{filename}", include_in_schema=False)
+    async def serve_theme_asset(theme_id: str, filename: str) -> Response:
+        asset = resolve_theme_file(config.themes_dir, config.custom_themes_dir, theme_id, filename)
+        if asset is None:
+            raise HTTPException(status_code=404, detail="Theme-Asset nicht gefunden.")
+        return FileResponse(asset, headers={"Cache-Control": "no-cache"})
+
+    templates = Jinja2Templates(directory=str(config.templates_dir))
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    SESSION_COOKIE = "jukebox_session"
+
+    def get_session_id(request: Request, response: Response) -> str:
+        sid = request.headers.get("x-session-id") or request.cookies.get(SESSION_COOKIE)
+        if not sid or len(sid) < 8 or len(sid) > 128:
+            sid = secrets.token_urlsafe(16)
+            response.set_cookie(
+                key=SESSION_COOKIE,
+                value=sid,
+                httponly=True,
+                samesite="lax",
+                max_age=7 * 24 * 3600,
+            )
+        return sid
+
+    def require_admin(request: Request) -> None:
+        token = request.cookies.get(AdminAuth.COOKIE_NAME) or request.headers.get("x-admin-token")
+        if not admin_auth.is_valid_token(token):
+            raise HTTPException(status_code=401, detail="Admin-Authentifizierung erforderlich.")
+
+    def build_state_payload(
+        request_host: Optional[str] = None,
+        scheme: str = "http",
+        session_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        settings = db.get_settings()
+        theme_id = str(settings.get("active_theme", config.active_theme))
+        theme = load_theme_config(config.themes_dir, config.custom_themes_dir, theme_id)
+        queue_snap = db.get_queue_snapshot()
+        stats = db.get_library_stats()
+        guest_url = get_guest_url(config, request_host=request_host, scheme=scheme)
+        session_active = db.get_session_active_count(session_id) if session_id else 0
+
+        return {
+            "queue": queue_snap,
+            "settings": settings,
+            "theme": theme,
+            "stats": stats,
+            "guest_url": guest_url,
+            "session_active_requests": session_active,
+            "clients": ws_manager.client_counts,
+            "last_scan": last_scan_result,
+            "server_ts": time.time(),
+        }
+
+    def render_view_or_placeholder(template_name: str, request: Request, title: str) -> Response:
+        tpl_file = config.templates_dir / template_name
+        if tpl_file.is_file():
+            settings = db.get_settings()
+            theme_id = str(settings.get("active_theme", config.active_theme))
+            theme = load_theme_config(config.themes_dir, config.custom_themes_dir, theme_id)
+            return templates.TemplateResponse(
+                request=request,
+                name=template_name,
+                context={
+                    "theme": theme,
+                    "settings": settings,
+                    "guest_url": get_guest_url(config, request.headers.get("host"), request.url.scheme),
+                },
+            )
+        return HTMLResponse(
+            f"<html><body><h1>{title}</h1><p>Backend aktiv. Frontend-Template ({template_name}) folgt in Phase 4.</p></body></html>"
+        )
+
+    # ------------------------------------------------------------------
+    # Views
+    # ------------------------------------------------------------------
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            '<rect width="64" height="64" rx="16" fill="#6366f1"/>'
+            '<circle cx="32" cy="32" r="18" fill="none" stroke="#fff" stroke-width="5"/>'
+            '<circle cx="32" cy="32" r="5" fill="#fff"/>'
+            "</svg>"
+        )
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/", response_class=HTMLResponse)
+    async def kiosk_view(request: Request) -> Response:
+        return render_view_or_placeholder("kiosk.html", request, "Party-Jukebox Kiosk")
+
+    @app.get("/guest", response_class=HTMLResponse)
+    async def guest_view(request: Request) -> Response:
+        return render_view_or_placeholder("guest.html", request, "Party-Jukebox Gäste-Remote")
+
+    @app.get("/admin", response_class=HTMLResponse)
+    async def admin_view(request: Request) -> Response:
+        return render_view_or_placeholder("admin.html", request, "Party-Jukebox Admin")
+
+    # ------------------------------------------------------------------
+    # Public / Library / State Endpoints
+    # ------------------------------------------------------------------
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "library": db.get_library_stats(),
+            "clients": ws_manager.client_counts,
+            "last_scan": last_scan_result,
+        }
+
+    @app.get("/api/state")
+    async def get_state(request: Request, response: Response) -> dict[str, Any]:
+        sid = get_session_id(request, response)
+        return build_state_payload(
+            request_host=request.headers.get("host"),
+            scheme=request.url.scheme,
+            session_id=sid,
+        )
+
+    @app.get("/api/qr.png")
+    async def get_qr_png(request: Request) -> Response:
+        guest_url = get_guest_url(config, request.headers.get("host"), request.url.scheme)
+        png_bytes = qr_cache.get(guest_url)
+        if png_bytes is None:
+            qr = qrcode.QRCode(
+                version=None,
+                error_correction=qrcode.constants.ERROR_CORRECT_M,
+                box_size=8,
+                border=2,
+            )
+            qr.add_data(guest_url)
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="black", back_color="white")
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            png_bytes = buf.getvalue()
+            qr_cache[guest_url] = png_bytes
+
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=300", "X-Guest-URL": guest_url},
+        )
+
+    @app.get("/api/themes")
+    async def get_themes() -> dict[str, Any]:
+        active = str(db.get_setting("active_theme", config.active_theme))
+        return {
+            "active_theme": active,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+        }
+
+    @app.get("/api/categories")
+    async def get_categories() -> dict[str, Any]:
+        return {"categories": db.get_categories()}
+
+    @app.get("/api/tracks")
+    async def get_tracks(
+        request: Request,
+        response: Response,
+        q: str = Query(default=""),
+        category: Optional[str] = Query(default=None),
+        limit: int = Query(default=80, ge=1, le=250),
+        offset: int = Query(default=0, ge=0),
+        include_basis: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        sid = get_session_id(request, response)
+        return db.search_tracks(
+            query=q,
+            category=category,
+            limit=limit,
+            offset=offset,
+            session_id=sid,
+            include_basis=include_basis,
+        )
+
+    # ------------------------------------------------------------------
+    # Queue & Voting Endpoints
+    # ------------------------------------------------------------------
+    @app.post("/api/queue")
+    async def enqueue_track(body: EnqueueRequest, request: Request, response: Response) -> JSONResponse:
+        sid = get_session_id(request, response)
+        async with queue_lock:
+            try:
+                res = db.enqueue_track(
+                    track_id=body.track_id,
+                    session_id=sid,
+                    source=body.source,
+                )
+            except QueueError as err:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": err.code, "detail": err.message, **err.extra},
+                )
+            queue_snap = db.get_queue_snapshot()
+
+        await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        if res.get("replaced_up_next"):
+            await ws_manager.broadcast(
+                "ADMIN_COMMAND",
+                {"command": "RELOAD_UP_NEXT", "up_next": queue_snap["up_next"]},
+            )
+
+        payload = {
+            **res,
+            "queue": queue_snap,
+            "session_active_requests": db.get_session_active_count(sid),
+        }
+        return JSONResponse(content=payload, headers=dict(response.headers))
+
+    @app.post("/api/queue/{queue_id}/upvote")
+    async def upvote_track(
+        queue_id: int,
+        body: UpvoteRequest,
+        request: Request,
+        response: Response,
+    ) -> JSONResponse:
+        sid = get_session_id(request, response)
+        async with queue_lock:
+            try:
+                res = db.upvote_queue_item(queue_id=queue_id, session_id=sid, source=body.source)
+            except QueueError as err:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": err.code, "detail": err.message, **err.extra},
+                )
+            queue_snap = db.get_queue_snapshot()
+
+        await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        return JSONResponse(content={**res, "queue": queue_snap}, headers=dict(response.headers))
+
+    # ------------------------------------------------------------------
+    # Kiosk Playback Lifecycle & Audio Streaming
+    # ------------------------------------------------------------------
+    @app.post("/api/playback/sync-start")
+    async def sync_playback_start(body: SyncStartRequest) -> dict[str, Any]:
+        """Refresh started_at when the Kiosk actually unlocks/begins playback."""
+        async with queue_lock:
+            updated = db.refresh_playing_started_at(body.queue_id)
+            queue_snap = db.get_queue_snapshot()
+        if updated:
+            await ws_manager.broadcast(
+                "NOW_PLAYING_CHANGED",
+                {"playing": queue_snap["playing"], "up_next": queue_snap["up_next"]},
+            )
+        return {"updated": updated}
+
+    @app.post("/api/playback/advance")
+    async def advance_playback(body: AdvanceRequest) -> dict[str, Any]:
+        async with queue_lock:
+            reason = "skipped" if body.reason == "error" else "played"
+            changed, queue_snap = db.advance_track(
+                expected_queue_id=body.finished_queue_id,
+                reason=reason,
+            )
+
+        if changed:
+            await ws_manager.broadcast(
+                "NOW_PLAYING_CHANGED",
+                {"playing": queue_snap["playing"], "up_next": queue_snap["up_next"]},
+            )
+            await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+
+        return {"changed": changed, "queue": queue_snap}
+
+    @app.get("/api/audio/{track_id}")
+    async def stream_audio(
+        track_id: int,
+        request: Request,
+        transcode: Optional[bool] = Query(default=None),
+    ) -> Response:
+        track = db.get_track(track_id)
+        if track is None or not track["is_available"]:
+            raise HTTPException(status_code=404, detail="Track nicht gefunden.")
+        try:
+            file_path = config.resolve_music_file(track["file_path"])
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return build_audio_response(
+            file_path=file_path,
+            file_format=track["file_format"],
+            needs_transcode=bool(track["needs_transcode"]),
+            request=request,
+            force_transcode=transcode,
+        )
+
+    # ------------------------------------------------------------------
+    # Admin Endpoints
+    # ------------------------------------------------------------------
+    @app.post("/api/admin/login")
+    async def admin_login(body: AdminLoginRequest, request: Request, response: Response) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else "unknown"
+        if not admin_auth.verify_pin(body.pin, client_ip):
+            raise HTTPException(status_code=401, detail="Falsche PIN.")
+        token = admin_auth.create_token()
+        response.set_cookie(
+            key=AdminAuth.COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            max_age=AdminAuth.TOKEN_TTL,
+        )
+        return {"authenticated": True, "token": token}
+
+    @app.post("/api/admin/logout")
+    async def admin_logout(response: Response) -> dict[str, Any]:
+        response.delete_cookie(AdminAuth.COOKIE_NAME)
+        return {"authenticated": False}
+
+    @app.get("/api/admin/session")
+    async def admin_session(request: Request) -> dict[str, Any]:
+        token = request.cookies.get(AdminAuth.COOKIE_NAME) or request.headers.get("x-admin-token")
+        return {"authenticated": admin_auth.is_valid_token(token)}
+
+    @app.post("/api/admin/skip", dependencies=[Depends(require_admin)])
+    async def admin_skip() -> dict[str, Any]:
+        async with queue_lock:
+            changed, queue_snap = db.advance_track(expected_queue_id=None, reason="skipped")
+
+        await ws_manager.broadcast(
+            "ADMIN_COMMAND",
+            {
+                "command": "SKIP_TRACK",
+                "playing": queue_snap["playing"],
+                "up_next": queue_snap["up_next"],
+            },
+        )
+        await ws_manager.broadcast(
+            "NOW_PLAYING_CHANGED",
+            {"playing": queue_snap["playing"], "up_next": queue_snap["up_next"]},
+        )
+        await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        return {"skipped": changed, "queue": queue_snap}
+
+    @app.post("/api/admin/playback/pause", dependencies=[Depends(require_admin)])
+    async def admin_pause_playback(body: PausePlaybackRequest) -> dict[str, Any]:
+        settings = db.update_settings({"playback_paused": body.paused})
+        await ws_manager.broadcast("ADMIN_COMMAND", {"command": "SET_PAUSED", "paused": body.paused})
+        await ws_manager.broadcast("SETTINGS_UPDATED", {"settings": settings})
+        return {"settings": settings}
+
+    @app.post("/api/admin/playback/volume", dependencies=[Depends(require_admin)])
+    async def admin_volume(body: VolumeRequest) -> dict[str, Any]:
+        vol = round(float(body.volume), 3)
+        settings = db.update_settings({"master_volume": vol})
+        await ws_manager.broadcast("ADMIN_COMMAND", {"command": "SET_VOLUME", "volume": vol})
+        await ws_manager.broadcast("SETTINGS_UPDATED", {"settings": settings})
+        return {"settings": settings}
+
+    @app.delete("/api/admin/queue/{queue_id}", dependencies=[Depends(require_admin)])
+    async def admin_delete_queue_item(queue_id: int) -> JSONResponse:
+        async with queue_lock:
+            try:
+                res = db.remove_queue_item(queue_id)
+            except QueueError as err:
+                return JSONResponse(status_code=404, content={"error": err.code, "detail": err.message})
+            queue_snap = db.get_queue_snapshot()
+
+        if res["action"] == "skipped_playing":
+            await ws_manager.broadcast(
+                "ADMIN_COMMAND",
+                {
+                    "command": "SKIP_TRACK",
+                    "playing": queue_snap["playing"],
+                    "up_next": queue_snap["up_next"],
+                },
+            )
+            await ws_manager.broadcast(
+                "NOW_PLAYING_CHANGED",
+                {"playing": queue_snap["playing"], "up_next": queue_snap["up_next"]},
+            )
+        elif res["reload_up_next"]:
+            await ws_manager.broadcast(
+                "ADMIN_COMMAND",
+                {"command": "RELOAD_UP_NEXT", "up_next": queue_snap["up_next"]},
+            )
+
+        await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        return JSONResponse(content={**res, "queue": queue_snap})
+
+    @app.post("/api/admin/queue/clear", dependencies=[Depends(require_admin)])
+    async def admin_clear_queue(body: ClearQueueRequest) -> dict[str, Any]:
+        async with queue_lock:
+            queue_snap = db.clear_queue(keep_playing=body.keep_playing)
+
+        if body.keep_playing:
+            await ws_manager.broadcast(
+                "ADMIN_COMMAND",
+                {"command": "RELOAD_UP_NEXT", "up_next": queue_snap["up_next"]},
+            )
+        else:
+            await ws_manager.broadcast(
+                "ADMIN_COMMAND",
+                {
+                    "command": "SKIP_TRACK",
+                    "playing": queue_snap["playing"],
+                    "up_next": queue_snap["up_next"],
+                },
+            )
+            await ws_manager.broadcast(
+                "NOW_PLAYING_CHANGED",
+                {"playing": queue_snap["playing"], "up_next": queue_snap["up_next"]},
+            )
+        await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        return {"queue": queue_snap}
+
+    @app.post("/api/admin/cooldowns/reset", dependencies=[Depends(require_admin)])
+    async def admin_reset_cooldowns() -> dict[str, Any]:
+        async with queue_lock:
+            cleared = db.reset_cooldowns()
+            queue_snap = db.get_queue_snapshot()
+        await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        return {"reset_tracks": cleared}
+
+    @app.patch("/api/admin/settings", dependencies=[Depends(require_admin)])
+    async def admin_update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+        updates = body.model_dump(exclude_none=True)
+        if not updates:
+            return {"settings": db.get_settings()}
+
+        theme_changed = False
+        if "active_theme" in updates:
+            theme_id = sanitize_slug(str(updates["active_theme"]))
+            available_ids = {t["id"] for t in list_available_themes(config.themes_dir, config.custom_themes_dir)}
+            if theme_id not in available_ids:
+                raise HTTPException(status_code=400, detail=f"Theme '{theme_id}' existiert nicht.")
+            updates["active_theme"] = theme_id
+            theme_changed = True
+
+        settings = db.update_settings(updates)
+        await ws_manager.broadcast("SETTINGS_UPDATED", {"settings": settings})
+
+        theme_cfg = None
+        if theme_changed:
+            theme_cfg = load_theme_config(config.themes_dir, config.custom_themes_dir, settings["active_theme"])
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+
+        return {"settings": settings, "theme": theme_cfg}
+
+    # ------------------------------------------------------------------
+    # Admin Theme-Editor & Visualizer Endpoints
+    # ------------------------------------------------------------------
+    MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+    @app.post("/api/admin/themes", dependencies=[Depends(require_admin)])
+    async def admin_save_theme(body: ThemeSaveRequest) -> dict[str, Any]:
+        theme_cfg = save_theme(config.themes_dir, config.custom_themes_dir, body.model_dump())
+        active_id = str(db.get_setting("active_theme", config.active_theme))
+        if body.activate:
+            settings = db.update_settings({"active_theme": theme_cfg["id"]})
+            await ws_manager.broadcast("SETTINGS_UPDATED", {"settings": settings})
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+        elif active_id == theme_cfg["id"]:
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+        return {
+            "theme": theme_cfg,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+            "active_theme": str(db.get_setting("active_theme", config.active_theme)),
+        }
+
+    @app.post("/api/admin/themes/{theme_id}/logo", dependencies=[Depends(require_admin)])
+    async def admin_upload_theme_logo(theme_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw or len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="Datei leer oder größer als 10 MB.")
+        try:
+            theme_cfg = save_theme_logo(config.themes_dir, config.custom_themes_dir, theme_id, raw, file.filename or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if str(db.get_setting("active_theme", config.active_theme)) == theme_cfg["id"]:
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+        return {
+            "theme": theme_cfg,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+        }
+
+    @app.delete("/api/admin/themes/{theme_id}/logo", dependencies=[Depends(require_admin)])
+    async def admin_delete_theme_logo(theme_id: str) -> dict[str, Any]:
+        theme_cfg = delete_theme_logo(config.themes_dir, config.custom_themes_dir, theme_id)
+        if str(db.get_setting("active_theme", config.active_theme)) == theme_cfg["id"]:
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+        return {
+            "theme": theme_cfg,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+        }
+
+    @app.post("/api/admin/themes/{theme_id}/background", dependencies=[Depends(require_admin)])
+    async def admin_upload_theme_background(theme_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw or len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="Datei leer oder größer als 10 MB.")
+        try:
+            theme_cfg = save_theme_background(config.themes_dir, config.custom_themes_dir, theme_id, raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if str(db.get_setting("active_theme", config.active_theme)) == theme_cfg["id"]:
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+        return {
+            "theme": theme_cfg,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+        }
+
+    @app.delete("/api/admin/themes/{theme_id}/background", dependencies=[Depends(require_admin)])
+    async def admin_delete_theme_background(theme_id: str) -> dict[str, Any]:
+        theme_cfg = delete_theme_background(config.themes_dir, config.custom_themes_dir, theme_id)
+        if str(db.get_setting("active_theme", config.active_theme)) == theme_cfg["id"]:
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": theme_cfg})
+        return {
+            "theme": theme_cfg,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+        }
+
+    @app.delete("/api/admin/themes/{theme_id}", dependencies=[Depends(require_admin)])
+    async def admin_delete_theme(theme_id: str) -> dict[str, Any]:
+        try:
+            deleted = delete_custom_theme(config.custom_themes_dir, theme_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Eigenes Theme nicht gefunden.")
+
+        active_id = str(db.get_setting("active_theme", config.active_theme))
+        if active_id == sanitize_slug(theme_id):
+            settings = db.update_settings({"active_theme": "default"})
+            default_cfg = load_theme_config(config.themes_dir, config.custom_themes_dir, "default")
+            await ws_manager.broadcast("SETTINGS_UPDATED", {"settings": settings})
+            await ws_manager.broadcast("THEME_CHANGED", {"theme": default_cfg})
+
+        return {
+            "deleted": True,
+            "themes": list_available_themes(config.themes_dir, config.custom_themes_dir),
+            "active_theme": str(db.get_setting("active_theme", config.active_theme)),
+        }
+
+    @app.post("/api/admin/visualizer", dependencies=[Depends(require_admin)])
+    async def admin_set_visualizer(body: VisualizerConfigRequest) -> dict[str, Any]:
+        updates: dict[str, Any] = {}
+        if body.active is not None:
+            updates["visualizer_active"] = body.active
+        if body.mode is not None:
+            updates["visualizer_mode"] = body.mode
+        if body.orientation is not None:
+            updates["visualizer_orientation"] = body.orientation
+        if body.logo_motion is not None:
+            updates["visualizer_logo_motion"] = body.logo_motion
+        if body.show_hud is not None:
+            updates["visualizer_show_hud"] = body.show_hud
+
+        settings = db.update_settings(updates) if updates else db.get_settings()
+        viz_state = {
+            "active": bool(settings.get("visualizer_active", False)),
+            "mode": settings.get("visualizer_mode", "spectrum-tunnel"),
+            "orientation": settings.get("visualizer_orientation", "landscape"),
+            "logo_motion": settings.get("visualizer_logo_motion", "bounce"),
+            "show_hud": bool(settings.get("visualizer_show_hud", True)),
+        }
+        await ws_manager.broadcast("ADMIN_COMMAND", {"command": "SET_VISUALIZER", **viz_state})
+        await ws_manager.broadcast("SETTINGS_UPDATED", {"settings": settings})
+        return {"visualizer": viz_state, "settings": settings}
+
+    @app.post("/api/admin/rescan", dependencies=[Depends(require_admin)])
+    async def admin_rescan() -> dict[str, Any]:
+        if scan_lock.locked():
+            raise HTTPException(status_code=409, detail="Ein Musik-Scan läuft bereits.")
+        async with scan_lock:
+            await ws_manager.broadcast("SCAN_STATUS", {"running": True})
+            res = await asyncio.to_thread(scan_music_library, config, db)
+            last_scan_result.clear()
+            last_scan_result.update(res)
+            async with queue_lock:
+                db.ensure_playback_slots()
+                queue_snap = db.get_queue_snapshot()
+            stats = db.get_library_stats()
+            await ws_manager.broadcast(
+                "SCAN_STATUS",
+                {"running": False, "result": res, "stats": stats},
+            )
+            await ws_manager.broadcast("QUEUE_UPDATED", {"queue": queue_snap})
+        return {"result": res, "stats": stats, "queue": queue_snap}
+
+    # ------------------------------------------------------------------
+    # WebSocket Endpoint
+    # ------------------------------------------------------------------
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket, role: str = Query(default="guest")) -> None:
+        normalized_role = role if role in {"kiosk", "guest", "admin"} else "guest"
+        is_master = await ws_manager.connect(ws, normalized_role)
+        try:
+            state = build_state_payload(
+                request_host=ws.headers.get("host"),
+                scheme="http",
+            )
+            state["is_kiosk_master"] = is_master if normalized_role == "kiosk" else False
+            await ws_manager.send_personal(ws, "STATE_SYNC", state)
+
+            while True:
+                raw = await ws.receive_text()
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(data, dict) and data.get("type") == "PING":
+                    await ws_manager.send_personal(ws, "PONG", {"ok": True})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            promoted = await ws_manager.disconnect(ws)
+            if promoted is not None:
+                await ws_manager.send_personal(
+                    promoted,
+                    "KIOSK_MASTER_CHANGED",
+                    {"is_kiosk_master": True},
+                )
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    import uvicorn
+
+    cfg = load_config()
+    uvicorn.run("app.main:app", host=cfg.host, port=cfg.port, reload=False, workers=1)

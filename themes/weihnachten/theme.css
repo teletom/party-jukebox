@@ -1,0 +1,22 @@
+:root {
+  --bg-primary: #140b0e;
+  --bg-secondary: #1f1116;
+  --bg-card: rgba(38, 19, 25, 0.9);
+  --bg-elevated: rgba(58, 28, 36, 0.94);
+  --bg-gradient: radial-gradient(circle at 20% 10%, rgba(22, 101, 52, 0.35), transparent 45%),
+                 radial-gradient(circle at 80% 85%, rgba(217, 119, 6, 0.24), transparent 50%),
+                 linear-gradient(150deg, #1b0c10 0%, #102418 55%, #160a0d 100%);
+  --border-color: rgba(251, 191, 36, 0.25);
+  --accent-color: #dc2626;
+  --accent-secondary: #f59e0b;
+  --accent-glow: rgba(245, 158, 11, 0.4);
+  --text-primary: #fefce8;
+  --text-secondary: #fde68a;
+  --text-muted: #d6b89c;
+  --success-color: #16a34a;
+  --warning-color: #f59e0b;
+  --danger-color: #ef4444;
+  --border-radius: 18px;
+  --font-family: Georgia, "Liberation Serif", "DejaVu Serif", system-ui, serif;
+  --particle-color: rgba(255, 255, 255, 0.78);
+}
