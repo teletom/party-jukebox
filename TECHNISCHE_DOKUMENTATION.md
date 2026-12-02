@@ -57,7 +57,7 @@ flowchart TB
 
     subgraph Storage["Persistenz &amp; Dateisystem"]
         SQLite[("SQLite DB (WAL)<br/>jukebox.db")]
-        Music[("Musikordner (Read-Only)<br/>/music bzw. ./music_test")]
+        Music[("Musikordner (Read-Only)<br/>/music bzw. /srv/musik")]
         Covers[("Cover-Cache<br/>/data/covers")]
         ThemeDir[("Built-in &amp; Custom Themes<br/>themes/ &amp; /data/themes")]
     end
@@ -107,26 +107,26 @@ flowchart TB
 party-jukebox/
 ├── app/
 │   ├── __init__.py            # Paket-Initialisierung
-│   ├── main.py                # FastAPI-App-Factory, REST-Endpunkte, WebSocket-Hub, AdminAuth
-│   ├── config.py              # Konfigurationsloader (config.json + ENV), Pfadauflösung, LAN-IP/QR-URL
-│   ├── database.py            # SQLite-Schema, Queue-/Voting-Logik, Fallback-Auswahl, Settings
+│   ├── main.py                # FastAPI-App-Factory, REST-Endpunkte, WebSocket-Hub, Kiosk-Master & System-Config
+│   ├── config.py              # Konfigurationsloader (config.json + ENV), atomares Speichern, LAN-IP/QR-URL
+│   ├── database.py            # SQLite-Schema (inkl. system_config), Queue-/Voting-Logik, Fallback-Auswahl
 │   ├── scanner.py             # Inkrementeller Musik-Scanner, Mutagen/ffprobe, Cover-Cache & SVG-Placeholder
 │   ├── audio_stream.py        # HTTP-Range-Streaming (206) & On-the-Fly-FFmpeg-MP3-Transcoding
 │   └── theme_manager.py       # Theme-Verwaltung, CSS-Generator, Logo-/Hintergrund-Uploads
 ├── templates/
-│   ├── kiosk.html             # 50"-Touch-Kiosk-Ansicht (60/40 Split, Modals, Visualizer-Overlay)
+│   ├── kiosk.html             # 50"-Touch-Kiosk-Ansicht (60/40 Split, Kiosk-Kennung, Modals, Visualizer-Overlay)
 │   ├── guest.html             # Mobile-First Gäste-Smartphone-Remote
-│   └── admin.html             # PIN-geschütztes Admin-Dashboard inkl. Theme-Editor
+│   └── admin.html             # PIN-geschütztes Admin-Dashboard (Kiosk-Master, Theme-Editor, System-Config)
 ├── static/
 │   ├── css/
-│   │   └── base.css           # Basis-Stylesheet, Responsive-Layouts, Partikel, Visualizer-Rotation
+│   │   └── base.css           # Basis-Stylesheet, Responsive-Layouts, Partikel, Visualizer-Rotation, Ordner-Browser
 │   └── js/
-│       ├── common.js          # Utilities, Toast-System, Theme-Hot-Swap, Auto-Reconnect WebSocket
+│       ├── common.js          # Utilities, Toast-System, Theme-Hot-Swap, Auto-Reconnect WebSocket (inkl. client_id)
 │       ├── audio-engine.js    # Dual-Deck Web-Audio-Engine (Crossfade, ReplayGain, Compressor, Analyser)
 │       ├── visualizer.js      # Full-Screen Audio-Visualizer (4 Modi, Landscape/Portrait, Logo-Motion)
-│       ├── kiosk.js           # Kiosk-Controller (QWERTZ-Tastatur, 5s-Long-Press, Master-Sync)
+│       ├── kiosk.js           # Kiosk-Controller (Kiosk-ID K-XXXX, QWERTZ-Tastatur, 5s-Long-Press, Master-Sync)
 │       ├── guest.js           # Gäste-Controller (Suche, Kontingent, lokale Fortschritts-Interpolation)
-│       └── admin.js           # Admin-Controller (PIN-Pad, Live-Steuerung, Theme-Editor-Vorschau)
+│       └── admin.js           # Admin-Controller (PIN-Pad, Kiosk-Roster, Theme-Editor, System-Config & Ordner-Browser)
 ├── themes/
 │   ├── default/               # Built-in: Party Neon (sparkles)
 │   ├── apres-ski/             # Built-in: Après-Ski (snow)
@@ -134,12 +134,14 @@ party-jukebox/
 │   ├── karibik/               # Built-in: Karibik (bubbles)
 │   ├── weihnachten/           # Built-in: Weihnachten (snow)
 │   └── <custom-theme>/  # Beispiel für Custom-Theme inkl. logo.png
-├── config.json                # Standard-Konfiguration
+├── jukebox                    # Ausführbares Terminal-CLI (start | stop | restart | status | logs)
+├── config.json                # Standard-Konfiguration (aktuell music_dir: /srv/musik)
 ├── requirements.txt           # Gepinnte Python-Abhängigkeiten
 ├── Dockerfile                 # Container-Image (python:3.14-slim + ffmpeg, Non-Root User jukebox)
 ├── docker-compose.yml         # Produktions-/Host-Network-Setup (Read-Only /music, persistentes /data)
 ├── .dockerignore              # Ausschluss von .git, .venv, DB, Testmusik & Cover-Cache
-└── README.md                  # Kurzanleitung für lokalen Start, Docker & Chromium-Kiosk
+├── README.md                  # Kurzanleitung für Betrieb, CLI, Docker & Chromium-Kiosk
+└── TECHNISCHE_DOKUMENTATION.md # Vollständige technische System- & API-Dokumentation
 ```
 
 ---
@@ -154,7 +156,7 @@ Die Konfiguration wird in [`app/config.py`](app/config.py) geladen. Ausgangspunk
 | :--- | :--- | :--- | :--- |
 | *(Dateipfad)* | `./config.json` | `JUKEBOX_CONFIG` | Pfad zur Konfigurationsdatei |
 | *(Datenverzeichnis)* | – | `JUKEBOX_DATA_DIR` | Basisordner für DB (`jukebox.db`), Cover (`covers/`) und Custom-Themes (`themes/`) |
-| `music_dir` | `./music_test` | `JUKEBOX_MUSIC_DIR` | Pfad zur Musikbibliothek (Read-Only-Mount-kompatibel) |
+| `music_dir` | `./music_test` *(in `config.json`: `/srv/musik`)* | `JUKEBOX_MUSIC_DIR` | Pfad zur Musikbibliothek (Read-Only-Mount-kompatibel, live änderbar im Admin-Panel) |
 | `db_path` | `./jukebox.db` | `JUKEBOX_DB_PATH` | Expliziter Pfad zur SQLite-Datenbankdatei |
 | `covers_dir` | `./static/covers` | `JUKEBOX_COVERS_DIR` | Zielverzeichnis für gecachte Cover-Thumbnails & SVGs |
 | *(Custom-Themes)* | `./themes` bzw. `$JUKEBOX_DATA_DIR/themes` | `JUKEBOX_CUSTOM_THEMES_DIR` | Speicherort für im Admin-Editor erstellte/bearbeitete Themes |
@@ -169,7 +171,9 @@ Die Konfiguration wird in [`app/config.py`](app/config.py) geladen. Ausgangspunk
 | `host` | `"0.0.0.0"` | `JUKEBOX_HOST` | Bind-Adresse des Servers |
 | `port` | `8000` | `JUKEBOX_PORT` | Bind-Port des Servers |
 
-> **Hinweis zur Laufzeit-Persistenz:** Die Werte für `active_theme`, `cooldown_minutes`, `crossfade_seconds`, `max_requests_per_session`, `kiosk_rate_limit` und `requests_paused` werden beim ersten Start mittels `INSERT OR IGNORE` in die SQLite-Tabelle `settings` übernommen. Spätere Änderungen über das Admin-Panel überschreiben die DB-Werte und überleben Neustarts unabhängig von `config.json`.
+> **Hinweis zur Laufzeit-Persistenz & Priorität:**  
+> 1. **Öffentliche Laufzeit-Settings** (`active_theme`, `cooldown_minutes`, `crossfade_seconds`, `max_requests_per_session`, `kiosk_rate_limit`, `requests_paused`) werden beim ersten Start mittels `INSERT OR IGNORE` in die SQLite-Tabelle `settings` übernommen. Spätere Änderungen über das Admin-Panel überschreiben die DB-Werte dauerhaft.  
+> 2. **Admin-System-Konfiguration** (`music_dir`, `public_base_url`, `admin_pin`): Änderungen über `/admin` → *System-Konfiguration* (`PATCH /api/admin/system-config`) werden sofort im Speicher aktiv, in der isolierten SQLite-Tabelle `system_config` gespeichert und – sofern beschreibbar – atomar in `config.json` zurückgeschrieben. Beim Neustart gilt die Priorität: `JUKEBOX_*`-Umgebungsvariable → SQLite `system_config` → `config.json` → `DEFAULT_CONFIG`.
 
 ### Automatische Gäste-URL-Ermittlung (`get_guest_url`)
 
@@ -460,7 +464,7 @@ Alle Nachrichten folgen dem JSON-Format `{"type": "<EVENT>", "payload": {...}, "
 | `QUEUE_UPDATED` | Broadcast | Aktueller Queue-Snapshot (`playing`, `up_next`, `queued`) |
 | `NOW_PLAYING_CHANGED` | Broadcast | Neuer `playing`- und `up_next`-Slot nach Trackwechsel / `sync-start` |
 | `THEME_CHANGED` | Broadcast | Vollständige Theme-Konfiguration für Live-CSS-/Logo-Hot-Swap |
-| `SETTINGS_UPDATED` | Broadcast | Aktualisierte Laufzeit-Einstellungen |
+| `SETTINGS_UPDATED` | Broadcast | Aktualisierte Laufzeit-Einstellungen (bei QR-URL-Änderung zusätzlich `guest_url` für Live-QR-Refresh am Kiosk) |
 | `ADMIN_COMMAND` | Broadcast (primär Kiosk) | `SKIP_TRACK`, `RELOAD_UP_NEXT`, `SET_PAUSED`, `SET_VOLUME`, `SET_VISUALIZER` |
 | `SCAN_STATUS` | Broadcast | `running: true/false`, Scan-Ergebnis & neue Kategorien/Stats |
 
@@ -536,7 +540,7 @@ flowchart LR
 
 - **4 audio-reaktive Canvas-2D-Modi:** `spectrum-tunnel` (Sternenfeld + konzentrische Ringe + Beat-Schockwellen), `radial-bars` (64 rotierende 360°-EQ-Balken), `aurora-waves` (4 Time-Domain-Wellen + Boden-EQ), `kaleidoscope` (12 Club-Laser + 5 gegenläufige Hexagone).
 - **Beat-Detektion:** Analysiert Bass-, Mitten- und Höhenbänder aus dem `AnalyserNode`; bei Bass-Sprüngen (`delta > 0.11 && rawBass > 0.32`) werden Schockwellen und Funkenpartikel ausgelöst. Im Pause-/Idle-Zustand läuft eine sanfte Ambient-Animation.
-- **Landscape- & Portrait-Unterstützung:** Über CSS-Stage-Rotation (`0°`, `90°`, `-90°` mit getauschten `100vh`/`100vw`-Dimensionen) direkt für hochkant oder quer montierte Fernseher nutzbar.
+- **Landscape- & Portrait-Unterstützung:** Über CSS-Stage-Rotation (`0°`, `90°`, `-90°` mit getauschten `100vh`/`100vw`-Dimensionen) direkt für hochkant oder quer montierte Fernseher nutzbar. Umschaltbar sowohl dauerhaft im Admin-Panel (`/admin` → *Full-Screen Visualisierung → Ausrichtung*) als auch direkt im geöffneten Kiosk-Visualizer über die obere Steuerleiste (*Querformat / Hochformat 90° / Hochformat -90°*).
 - **Bewegtes Party-Logo:** Rendert das hochgeladene Theme-Logo (oder ein Fallback-Vinyl-Emblem + Party-Titel) in den Modi `bounce` (DVD-Bounce mit Rand-Flash), `orbit` (Lissajous-Bahn) oder `center-pulse`.
 - **Overlay-HUD & Auto-Hide:** Blendet eine kompakte Now-Playing-Leiste inkl. QR-Code ein; Steuerungsbuttons blenden nach 4,2 s Inaktivität automatisch aus.
 
@@ -585,7 +589,7 @@ docker compose up -d --build
 
 - **Host-Networking (`network_mode: host`):** Auf Linux-Hosts empfohlen, damit `detect_lan_ip()` automatisch die echte WLAN-/LAN-IP für den Gäste-QR-Code erkennt. Im Bridge-Modus stattdessen `JUKEBOX_PUBLIC_URL=http://<LAN-IP>:8000` setzen.
 - **Volumes:**
-  - `./music_test:/music:ro` → Produktiven Musikpfad Read-Only einhängen.
+  - `/srv/musik:/music:ro` → Produktiven Musikpfad Read-Only einhängen.
   - `./data:/data` → Persistente Ablage für `jukebox.db`, `covers/` und eigene `themes/`.
   - `./config.json:/app/config.json:ro` → Optionale Basiskonfiguration.
 - **Healthcheck:** Prüft alle 30 s `http://127.0.0.1:8000/api/health` (Startperiode 20 s, 3 Retries).
