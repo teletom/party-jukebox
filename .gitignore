@@ -8,6 +8,14 @@ __pycache__/
 *.log
 .jukebox.pid
 data/
+music/
 music_test/
 static/covers/*
 !static/covers/.gitkeep
+# Custom themes (only built-in themes stay tracked in Git)
+themes/*
+!themes/default/
+!themes/apres-ski/
+!themes/geburtstag/
+!themes/karibik/
+!themes/weihnachten/

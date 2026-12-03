@@ -19,7 +19,7 @@ services:
       # Optional: Admin-PIN ueberschreiben (Standard aus config.json: 1234)
       # JUKEBOX_ADMIN_PIN: "1234"
     volumes:
-      # Musikordner sicher als Read-Only mounten (fuer Produktivbetrieb Pfad anpassen)
+      # Musikordner sicher als Read-Only mounten (fuer Produktivbetrieb Pfad anpassen, z. B. /srv/musik:/music:ro)
       - ./music:/music:ro
       # Persistente SQLite-Datenbank & gecachte Cover-Thumbnails
       - ./data:/data

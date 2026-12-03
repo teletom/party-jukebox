@@ -42,7 +42,7 @@ Alternativ direkter Start im Vordergrund:
 
 ## 2. Musikordner & Ordnerstruktur
 
-* **Konfigurierter Musikordner:** `/srv/musik` (in `config.json` und `docker-compose.yml`).
+* **Standard-Musikordner:** `./music` (in `config.json` und `docker-compose.yml`, im Produktivbetrieb z. B. `/srv/musik`).
 * **Live änderbar im Betrieb:** Unter `/admin` → **System-Konfiguration** lässt sich der Musikordner (inkl. Touch-Ordner-Browser), die öffentliche QR-Basis-URL und die Admin-PIN jederzeit ohne Server-Neustart anpassen.
 * **Kategorien & Auto-Mix:**
   ```text
@@ -74,7 +74,7 @@ mkdir -p data
 docker compose up -d --build
 ```
 
-* Musikordner anpassen: In `docker-compose.yml` ist `/srv/musik:/music:ro` als Read-Only-Mount eingetragen.
+* Musikordner anpassen: In `docker-compose.yml` den Mount `./music:/music:ro` auf deinen echten Musikpfad ändern (z. B. `/srv/musik:/music:ro`).
 * Alle persistenten Daten (`jukebox.db`, Cover-Cache und Custom-Themes) landen in `./data`.
 * Bei `network_mode: host` (Linux-Standard in der Compose-Datei) erkennt der QR-Code automatisch die echte LAN-IP des Servers. Im Bridge-Modus stattdessen `JUKEBOX_PUBLIC_URL=http://<LAN-IP>:8000` setzen (oder im Admin-Panel unter *System-Konfiguration* eintragen).
 

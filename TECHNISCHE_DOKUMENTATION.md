@@ -57,7 +57,7 @@ flowchart TB
 
     subgraph Storage["Persistenz &amp; Dateisystem"]
         SQLite[("SQLite DB (WAL)<br/>jukebox.db")]
-        Music[("Musikordner (Read-Only)<br/>/music bzw. /srv/musik")]
+        Music[("Musikordner (Read-Only)<br/>/music bzw. ./music")]
         Covers[("Cover-Cache<br/>/data/covers")]
         ThemeDir[("Built-in &amp; Custom Themes<br/>themes/ &amp; /data/themes")]
     end
@@ -133,9 +133,9 @@ party-jukebox/
 │   ├── geburtstag/            # Built-in: Geburtstag (confetti)
 │   ├── karibik/               # Built-in: Karibik (bubbles)
 │   ├── weihnachten/           # Built-in: Weihnachten (snow)
-│   └── <custom-theme>/  # Beispiel für Custom-Theme inkl. logo.png
+│   └── <custom-theme>/        # Lokale Custom-Themes (über .gitignore aus Git ausgeschlossen)
 ├── jukebox                    # Ausführbares Terminal-CLI (start | stop | restart | status | logs)
-├── config.json                # Standard-Konfiguration (aktuell music_dir: /srv/musik)
+├── config.json                # Standard-Konfiguration (Standard music_dir: ./music)
 ├── requirements.txt           # Gepinnte Python-Abhängigkeiten
 ├── Dockerfile                 # Container-Image (python:3.14-slim + ffmpeg, Non-Root User jukebox)
 ├── docker-compose.yml         # Produktions-/Host-Network-Setup (Read-Only /music, persistentes /data)
@@ -156,7 +156,7 @@ Die Konfiguration wird in [`app/config.py`](app/config.py) geladen. Ausgangspunk
 | :--- | :--- | :--- | :--- |
 | *(Dateipfad)* | `./config.json` | `JUKEBOX_CONFIG` | Pfad zur Konfigurationsdatei |
 | *(Datenverzeichnis)* | – | `JUKEBOX_DATA_DIR` | Basisordner für DB (`jukebox.db`), Cover (`covers/`) und Custom-Themes (`themes/`) |
-| `music_dir` | `./music_test` *(in `config.json`: `/srv/musik`)* | `JUKEBOX_MUSIC_DIR` | Pfad zur Musikbibliothek (Read-Only-Mount-kompatibel, live änderbar im Admin-Panel) |
+| `music_dir` | `./music_test` *(in `config.json`: `./music`)* | `JUKEBOX_MUSIC_DIR` | Pfad zur Musikbibliothek (Read-Only-Mount-kompatibel, live änderbar im Admin-Panel) |
 | `db_path` | `./jukebox.db` | `JUKEBOX_DB_PATH` | Expliziter Pfad zur SQLite-Datenbankdatei |
 | `covers_dir` | `./static/covers` | `JUKEBOX_COVERS_DIR` | Zielverzeichnis für gecachte Cover-Thumbnails & SVGs |
 | *(Custom-Themes)* | `./themes` bzw. `$JUKEBOX_DATA_DIR/themes` | `JUKEBOX_CUSTOM_THEMES_DIR` | Speicherort für im Admin-Editor erstellte/bearbeitete Themes |
@@ -382,7 +382,7 @@ Es existieren 5 geschützte Standard-Themes (`BUILTIN_THEME_IDS`), die nicht gel
 | `karibik` | Karibik | `KARIBIK BEACH` | `bubbles` | `sans` |
 | `weihnachten` | Weihnachten | `XMAS JUKEBOX` | `snow` | `serif` |
 
-Darüber hinaus können beliebig viele eigene Themes angelegt werden (z. B. das vorhandene Custom-Theme `<custom-theme>`).  
+Darüber hinaus können beliebig viele eigene Themes angelegt werden (lokal in `themes/` bzw. `/data/themes/`, per `.gitignore` vom Git-Upload ausgeschlossen).  
 Wenn `JUKEBOX_DATA_DIR` gesetzt ist (Docker), werden neue/bearbeitete Themes persistent nach `/data/themes/<slug>/` geschrieben und überlagern beim Laden die eingebauten Dateien aus `themes/` (`resolve_theme_file` prüft immer `custom_themes_dir` vor `themes_dir`).
 
 ### CSS-Kompilierung & Assets
@@ -589,7 +589,7 @@ docker compose up -d --build
 
 - **Host-Networking (`network_mode: host`):** Auf Linux-Hosts empfohlen, damit `detect_lan_ip()` automatisch die echte WLAN-/LAN-IP für den Gäste-QR-Code erkennt. Im Bridge-Modus stattdessen `JUKEBOX_PUBLIC_URL=http://<LAN-IP>:8000` setzen.
 - **Volumes:**
-  - `/srv/musik:/music:ro` → Produktiven Musikpfad Read-Only einhängen.
+  - `./music:/music:ro` → Produktiven Musikpfad Read-Only einhängen (z. B. `/srv/musik:/music:ro`).
   - `./data:/data` → Persistente Ablage für `jukebox.db`, `covers/` und eigene `themes/`.
   - `./config.json:/app/config.json:ro` → Optionale Basiskonfiguration.
 - **Healthcheck:** Prüft alle 30 s `http://127.0.0.1:8000/api/health` (Startperiode 20 s, 3 Retries).
